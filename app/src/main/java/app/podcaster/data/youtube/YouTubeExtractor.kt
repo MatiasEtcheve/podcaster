@@ -402,7 +402,13 @@ class NewPipeYouTubeExtractor(
         val bestAudio = selectBestAudioStream(info.audioStreams)
         val audioUrl = bestAudio?.content?.takeIf { it.isNotBlank() }
             ?: info.videoStreams.firstOrNull { !it.content.isNullOrBlank() }?.content
-            ?: throw IllegalStateException("No playable audio stream found for $videoId")
+            ?: run {
+                Log.e(
+                    "Podcaster",
+                    "Empty audio streams for $videoId: audio=${info.audioStreams.size} video=${info.videoStreams.size} errors=${info.errors}",
+                )
+                throw IllegalStateException("No playable audio stream found for $videoId")
+            }
 
         val chapters = info.streamSegments.map { seg ->
             EpisodeChapter(

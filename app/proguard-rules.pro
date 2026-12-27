@@ -1,16 +1,48 @@
-## NewPipeExtractor & Rhino JS engine
+## NewPipeExtractor (required for protobuf, kotlinx.serialization, and Rhino JS deobfuscation)
+-keep class org.schabi.newpipe.extractor.** { *; }
+-dontwarn org.schabi.newpipe.extractor.**
+
+## Rhino JS engine
+-keep class org.mozilla.javascript.* { *; }
 -keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.javascript.engine.** { *; }
 -keep class org.mozilla.classfile.ClassFileWriter
 -dontwarn org.mozilla.javascript.**
--dontwarn org.schabi.newpipe.extractor.**
--keep class org.schabi.newpipe.extractor.timeago.generated.** { *; }
+-keep class javax.script.** { *; }
+-dontwarn javax.script.**
+-keep class jdk.dynalink.** { *; }
+-dontwarn jdk.dynalink.**
 
-## Protobuf & Gson used by NewPipeExtractor
+## Protobuf (prevent R8 from stripping/renaming GeneratedMessageLite fields used by reflection)
 -keep class com.google.protobuf.** { *; }
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
 -dontwarn com.google.protobuf.**
--keepattributes Signature, *Annotation*
 
-## OkHttp / Conscrypt / JSR305 optional classes
+## Kotlinx Serialization (used by NewPipeExtractor)
+-keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class org.schabi.newpipe.**$$serializer { *; }
+-keepclassmembers class org.schabi.newpipe.** {
+    *** Companion;
+}
+-keepclasseswithmembers class org.schabi.newpipe.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+## Serializable & OkHttp optional classes
+-keepclassmembers class * implements java.io.Serializable {
+    static final long serialVersionUID;
+    !static !transient <fields>;
+    private void writeObject(java.io.ObjectOutputStream);
+    private void readObject(java.io.ObjectInputStream);
+}
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**
