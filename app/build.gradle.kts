@@ -73,10 +73,9 @@ dependencies {
     implementation("androidx.room:room-ktx:2.7.2")
     ksp("androidx.room:room-compiler:2.7.2")
 
-    // Media3 (ExoPlayer + MediaSession + Video UI)
+    // Media3 (ExoPlayer + MediaSession)
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
-    implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
 
     // YouTube extraction (NewPipeExtractor) + HTTP + Images

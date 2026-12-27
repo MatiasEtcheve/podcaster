@@ -1,5 +1,10 @@
 package app.podcaster.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,15 +41,15 @@ import app.podcaster.ui.theme.PodcasterColors
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-private sealed interface SubScreen {
-    data object None : SubScreen
-    data object Saved : SubScreen
-    data object History : SubScreen
+private sealed interface NavRoute {
+    data class Tab(val tab: MainTab) : NavRoute
+    data object History : NavRoute
     data class Channel(
         val channelId: String?,
         val channelUrl: String,
         val sourceType: SourceType,
-    ) : SubScreen
+        val parentTab: MainTab,
+    ) : NavRoute
 }
 
 private sealed interface ActiveContextMenu {
@@ -70,11 +76,18 @@ fun PodcasterNavApp(
     val queueEpisodes by repository.observeQueue().collectAsState(initial = emptyList())
     val recentSearches by repository.observeRecentSearches().collectAsState(initial = emptyList())
     val playbackState by playback.state.collectAsState()
-    val exoPlayer by playback.activePlayer.collectAsState()
     val incomingSharedUrl by sharedUrlFlow.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(MainTab.HOME) }
-    var subScreen by remember { mutableStateOf<SubScreen>(SubScreen.None) }
+    val backStack = remember { mutableStateListOf<NavRoute>(NavRoute.Tab(MainTab.HOME)) }
+    val currentRoute = backStack.lastOrNull() ?: NavRoute.Tab(MainTab.HOME)
+    val highlightedTab = when (currentRoute) {
+        is NavRoute.Tab -> currentRoute.tab
+        is NavRoute.Channel -> currentRoute.parentTab
+        NavRoute.History -> backStack.asReversed().firstNotNullOfOrNull {
+            (it as? NavRoute.Tab)?.tab
+        } ?: MainTab.HOME
+    }
+
     var playerOpen by remember { mutableStateOf(false) }
     var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -89,12 +102,47 @@ fun PodcasterNavApp(
     val queuedIds = remember(queueEpisodes) { queueEpisodes.map { it.videoId }.toSet() }
     val savedIds = remember(savedEpisodes) { savedEpisodes.map { it.videoId }.toSet() }
 
+    fun navigateTo(route: NavRoute) {
+        if (backStack.lastOrNull() != route) {
+            backStack.add(route)
+        }
+    }
+
+    fun selectTab(tab: MainTab) {
+        if (currentRoute is NavRoute.Tab && currentRoute.tab == tab) return
+        if (tab == MainTab.HOME) {
+            backStack.clear()
+            backStack.add(NavRoute.Tab(MainTab.HOME))
+        } else {
+            // Keep Home as root so Back always returns rather than quitting
+            if (backStack.isEmpty()) backStack.add(NavRoute.Tab(MainTab.HOME))
+            navigateTo(NavRoute.Tab(tab))
+        }
+    }
+
+    fun navigateBack() {
+        when {
+            contextMenu != null -> contextMenu = null
+            playerOpen -> playerOpen = false
+            backStack.size > 1 -> backStack.removeAt(backStack.lastIndex)
+            currentRoute != NavRoute.Tab(MainTab.HOME) -> {
+                backStack.clear()
+                backStack.add(NavRoute.Tab(MainTab.HOME))
+            }
+        }
+    }
+
+    // Intercept system Back whenever there is a menu, player, sub-screen, or non-Home tab to return from
+    val canGoBack = contextMenu != null || playerOpen || backStack.size > 1 || currentRoute != NavRoute.Tab(MainTab.HOME)
+    BackHandler(enabled = canGoBack) {
+        navigateBack()
+    }
+
     LaunchedEffect(incomingSharedUrl) {
         if (!incomingSharedUrl.isNullOrBlank()) {
             pendingSearchQuery = incomingSharedUrl
-            selectedTab = MainTab.SEARCH
-            subScreen = SubScreen.None
             playerOpen = false
+            selectTab(MainTab.SEARCH)
             onConsumeSharedUrl()
         }
     }
@@ -103,13 +151,15 @@ fun PodcasterNavApp(
         val followed = channels.firstOrNull {
             (channelId != null && it.id == channelId) || it.url.equals(channelUrl, ignoreCase = true)
         }
-        subScreen = SubScreen.Channel(
+        val route = NavRoute.Channel(
             channelId = followed?.id ?: channelId,
             channelUrl = followed?.url ?: channelUrl,
             sourceType = followed?.let {
                 runCatching { SourceType.valueOf(it.sourceType) }.getOrDefault(sourceType)
             } ?: sourceType,
+            parentTab = highlightedTab,
         )
+        navigateTo(route)
         playerOpen = false
 
         if (followed != null) {
@@ -154,17 +204,17 @@ fun PodcasterNavApp(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.weight(1f)) {
-                when (val currentSub = subScreen) {
-                    SubScreen.None -> {
-                        when (selectedTab) {
+                when (val route = currentRoute) {
+                    is NavRoute.Tab -> {
+                        when (route.tab) {
                             MainTab.HOME -> HomeScreen(
                                 playbackState = playbackState,
                                 continueEpisode = continueEpisode,
                                 feedEpisodes = feedEpisodes,
                                 isRefreshing = isRefreshing,
                                 onRefresh = ::refreshFeed,
-                                onOpenHistory = { subScreen = SubScreen.History },
-                                onOpenSearch = { selectedTab = MainTab.SEARCH },
+                                onOpenHistory = { navigateTo(NavRoute.History) },
+                                onOpenSearch = { selectTab(MainTab.SEARCH) },
                                 onOpenPlayer = { playerOpen = true },
                                 onPlayEpisode = { ep ->
                                     playback.playEpisode(ep)
@@ -178,9 +228,7 @@ fun PodcasterNavApp(
                             MainTab.LIBRARY -> LibraryScreen(
                                 channels = channels,
                                 allEpisodes = feedEpisodes,
-                                savedCount = savedEpisodes.size,
-                                onOpenSaved = { subScreen = SubScreen.Saved },
-                                onOpenHistory = { subScreen = SubScreen.History },
+                                onOpenHistory = { navigateTo(NavRoute.History) },
                                 onOpenChannel = { ch ->
                                     val type = runCatching { SourceType.valueOf(ch.sourceType) }.getOrDefault(SourceType.CHANNEL)
                                     openChannelDetail(ch.id, ch.url, type)
@@ -194,7 +242,7 @@ fun PodcasterNavApp(
                                 onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
                                 onSearchYouTube = { q ->
                                     pendingSearchQuery = q.takeIf { it.isNotBlank() }
-                                    selectedTab = MainTab.SEARCH
+                                    selectTab(MainTab.SEARCH)
                                 },
                             )
 
@@ -226,24 +274,11 @@ fun PodcasterNavApp(
                         }
                     }
 
-                    SubScreen.Saved -> CollectionScreen(
-                        title = "Saved",
-                        emptyMessage = "Episodes you save will appear here.",
-                        episodes = savedEpisodes,
-                        onBack = { subScreen = SubScreen.None },
-                        onPlayEpisode = { ep ->
-                            playback.playEpisode(ep)
-                            playerOpen = true
-                        },
-                        onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
-                        onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
-                    )
-
-                    SubScreen.History -> CollectionScreen(
+                    NavRoute.History -> CollectionScreen(
                         title = "History",
                         emptyMessage = "Your listening history is empty.",
                         episodes = historyEpisodes,
-                        onBack = { subScreen = SubScreen.None },
+                        onBack = ::navigateBack,
                         onPlayEpisode = { ep ->
                             playback.playEpisode(ep)
                             playerOpen = true
@@ -252,10 +287,10 @@ fun PodcasterNavApp(
                         onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
                     )
 
-                    is SubScreen.Channel -> {
+                    is NavRoute.Channel -> {
                         val followedChannel = channels.firstOrNull {
-                            (currentSub.channelId != null && it.id == currentSub.channelId) ||
-                                it.url.equals(currentSub.channelUrl, ignoreCase = true)
+                            (route.channelId != null && it.id == route.channelId) ||
+                                it.url.equals(route.channelUrl, ignoreCase = true)
                         }
                         val dbEpisodes by remember(followedChannel?.id) {
                             repository.observeChannelEpisodes(followedChannel?.id.orEmpty())
@@ -272,14 +307,14 @@ fun PodcasterNavApp(
                             isFollowing = followedChannel != null,
                             isLoading = previewLoading,
                             errorMessage = previewError,
-                            onBack = { subScreen = SubScreen.None },
+                            onBack = ::navigateBack,
                             onToggleFollow = {
                                 scope.launch {
                                     if (followedChannel != null) {
                                         repository.unfollowSource(followedChannel.id)
                                     } else {
                                         runCatching {
-                                            repository.followSource(currentSub.channelUrl, currentSub.sourceType)
+                                            repository.followSource(route.channelUrl, route.sourceType)
                                         }
                                     }
                                 }
@@ -301,10 +336,8 @@ fun PodcasterNavApp(
                 }
             }
 
-            // Show persistent MiniPlayer on all screens except Home root (where the big hero card lives)
-            val showMiniPlayer = playbackState.episode != null &&
-                !(selectedTab == MainTab.HOME && subScreen == SubScreen.None)
-
+            // Always show persistent MiniPlayer when an episode is loaded (including on Home)
+            val showMiniPlayer = playbackState.episode != null
             if (showMiniPlayer) {
                 MiniPlayer(
                     playbackState = playbackState,
@@ -318,19 +351,19 @@ fun PodcasterNavApp(
             }
 
             BottomNavBar(
-                selectedTab = selectedTab,
-                onSelect = { tab ->
-                    selectedTab = tab
-                    subScreen = SubScreen.None
-                },
+                selectedTab = highlightedTab,
+                onSelect = ::selectTab,
                 showTopBorder = !showMiniPlayer,
             )
         }
 
-        if (playerOpen) {
+        AnimatedVisibility(
+            visible = playerOpen,
+            enter = slideInVertically(initialOffsetY = { it }, animationSpec = tween(260)),
+            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(220)),
+        ) {
             NowPlayingScreen(
                 playbackState = playbackState,
-                exoPlayer = exoPlayer,
                 queueEpisodes = queueEpisodes,
                 onClose = { playerOpen = false },
                 onOpenChannel = { ep ->
@@ -343,7 +376,6 @@ fun PodcasterNavApp(
                 onBack10 = { playback.seekBack10s() },
                 onForward30 = { playback.seekForward30s() },
                 onCycleSpeed = { playback.cycleSpeed() },
-                onSetVideoMode = { playback.setVideoMode(it) },
                 onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
                 onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
                 onQueueItemClick = { ep ->
@@ -369,7 +401,7 @@ fun PodcasterNavApp(
             is ActiveContextMenu.Episode -> {
                 val ep = menu.episode
                 val isQueued = ep.videoId in queuedIds
-                val onChannelScreen = subScreen is SubScreen.Channel
+                val onChannelScreen = currentRoute is NavRoute.Channel
                 ContextMenuSheet(
                     title = ep.title,
                     subtitle = ep.channelTitle,

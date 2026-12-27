@@ -2,6 +2,7 @@ package app.podcaster.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +66,8 @@ import app.podcaster.ui.components.FollowPillButton
 import app.podcaster.ui.theme.PodcasterColors
 import app.podcaster.ui.theme.SchibstedGrotesk
 import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -99,67 +102,83 @@ fun SearchScreen(
     val followedIds = remember(followedChannels) { followedChannels.map { it.id }.toSet() }
     val followedUrls = remember(followedChannels) { followedChannels.map { it.url.lowercase() }.toSet() }
 
-    fun executeSearch(rawQuery: String, filterLabel: String = selectedFilter) {
+    suspend fun runSearchSuspend(rawQuery: String, filterLabel: String, saveRecent: Boolean) {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) {
             results = emptyList()
             bestMatchChannel = null
             hasSearched = false
             errorMessage = null
+            isSearching = false
             return
         }
-        keyboard?.hide()
-        scope.launch {
-            isSearching = true
-            errorMessage = null
-            hasSearched = true
-            try {
-                if (PodcasterRepository.looksLikeLink(trimmed)) {
-                    val resolved = repository.resolveLink(trimmed)
-                    bestMatchChannel = resolved.channel?.let { ch ->
-                        SearchResultItem.ChannelResult(
-                            id = ch.id,
-                            url = ch.url,
-                            sourceType = runCatching { SourceType.valueOf(ch.sourceType) }.getOrDefault(SourceType.CHANNEL),
-                            title = ch.title,
-                            handle = ch.handle,
-                            avatarUrl = ch.avatarUrl,
-                            subtitle = "",
-                        )
-                    }
-                    results = resolved.episodes.map { SearchResultItem.EpisodeResult(it) }
-                } else {
-                    val filter = when (filterLabel) {
-                        "Channels" -> SearchFilter.CHANNELS
-                        "Playlists" -> SearchFilter.PLAYLISTS
-                        "Episodes" -> SearchFilter.EPISODES
-                        else -> SearchFilter.ALL
-                    }
-                    val raw = repository.searchYouTube(trimmed, filter)
-                    if (filter == SearchFilter.ALL && raw.firstOrNull() is SearchResultItem.ChannelResult) {
-                        bestMatchChannel = raw.first() as SearchResultItem.ChannelResult
-                        results = raw.drop(1)
-                    } else {
-                        bestMatchChannel = null
-                        results = raw
-                    }
+        isSearching = true
+        errorMessage = null
+        try {
+            if (PodcasterRepository.looksLikeLink(trimmed)) {
+                val resolved = repository.resolveLink(trimmed, saveRecent = saveRecent)
+                bestMatchChannel = resolved.channel?.let { ch ->
+                    SearchResultItem.ChannelResult(
+                        id = ch.id,
+                        url = ch.url,
+                        sourceType = runCatching { SourceType.valueOf(ch.sourceType) }.getOrDefault(SourceType.CHANNEL),
+                        title = ch.title,
+                        handle = ch.handle,
+                        avatarUrl = ch.avatarUrl,
+                        subtitle = "",
+                    )
                 }
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "Search failed"
-                bestMatchChannel = null
-                results = emptyList()
-            } finally {
-                isSearching = false
+                results = resolved.episodes.map { SearchResultItem.EpisodeResult(it) }
+            } else {
+                val filter = when (filterLabel) {
+                    "Channels" -> SearchFilter.CHANNELS
+                    "Playlists" -> SearchFilter.PLAYLISTS
+                    "Episodes" -> SearchFilter.EPISODES
+                    else -> SearchFilter.ALL
+                }
+                val raw = repository.searchYouTube(trimmed, filter, saveRecent = saveRecent)
+                if (filter == SearchFilter.ALL && raw.firstOrNull() is SearchResultItem.ChannelResult) {
+                    bestMatchChannel = raw.first() as SearchResultItem.ChannelResult
+                    results = raw.drop(1)
+                } else {
+                    bestMatchChannel = null
+                    results = raw
+                }
             }
+            hasSearched = true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            errorMessage = e.message ?: "Search failed"
+            bestMatchChannel = null
+            results = emptyList()
+            hasSearched = true
+        } finally {
+            isSearching = false
         }
     }
 
+    // Consume external initialQuery (e.g. from Library empty-state or Share intent)
     LaunchedEffect(initialQuery) {
         if (!initialQuery.isNullOrBlank()) {
             query = initialQuery
             onConsumeInitialQuery()
-            executeSearch(initialQuery)
         }
+    }
+
+    // Live search on every keystroke (short debounce + automatic cancellation of previous request)
+    LaunchedEffect(query, selectedFilter) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            results = emptyList()
+            bestMatchChannel = null
+            hasSearched = false
+            errorMessage = null
+            isSearching = false
+            return@LaunchedEffect
+        }
+        delay(260L)
+        runSearchSuspend(trimmed, selectedFilter, saveRecent = false)
     }
 
     val isLinkInput = PodcasterRepository.looksLikeLink(query)
@@ -184,6 +203,9 @@ fun SearchScreen(
         ch.id in followedIds || ch.url.lowercase() in followedUrls
 
     fun toggleChannelFollow(ch: SearchResultItem.ChannelResult) {
+        if (query.isNotBlank()) {
+            scope.launch { repository.recordRecentSearch(query) }
+        }
         val existing = followedChannels.firstOrNull {
             it.id == ch.id || it.url.equals(ch.url, ignoreCase = true)
         }
@@ -219,7 +241,7 @@ fun SearchScreen(
             )
         }
 
-        // High-contrast light search/paste field from design (#EEF3F1)
+        // High-contrast light search/paste field (#EEF3F1) with inline live loading indicator
         item(key = "search_input") {
             Row(
                 modifier = Modifier
@@ -248,15 +270,7 @@ fun SearchScreen(
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = {
-                            query = it
-                            if (it.isBlank()) {
-                                results = emptyList()
-                                bestMatchChannel = null
-                                hasSearched = false
-                                errorMessage = null
-                            }
-                        },
+                        onValueChange = { query = it },
                         singleLine = true,
                         textStyle = TextStyle(
                             color = PodcasterColors.Background,
@@ -266,8 +280,23 @@ fun SearchScreen(
                         ),
                         cursorBrush = SolidColor(PodcasterColors.Background),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { executeSearch(query) }),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                keyboard?.hide()
+                                scope.launch {
+                                    repository.recordRecentSearch(query)
+                                    runSearchSuspend(query, selectedFilter, saveRecent = true)
+                                }
+                            },
+                        ),
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (isSearching) {
+                    CircularProgressIndicator(
+                        color = PodcasterColors.Background,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
                 if (query.isNotEmpty()) {
@@ -311,7 +340,6 @@ fun SearchScreen(
                         .clickable {
                             query = rec.query
                             selectedFilter = "All"
-                            executeSearch(rec.query, "All")
                         }
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -334,48 +362,60 @@ fun SearchScreen(
             }
         }
 
+        // Clean 2-tier controls: Sort pill neatly above right + full-width non-overlapping filter chips below
         if (query.isNotBlank() && !isLinkInput) {
             item(key = "filters") {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Filter",
+                            color = PodcasterColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(PodcasterColors.Surface)
+                                .border(1.dp, PodcasterColors.Divider, RoundedCornerShape(99.dp))
+                                .clickable { sortNewest = !sortNewest }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SwapVert,
+                                contentDescription = null,
+                                tint = PodcasterColors.Accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = if (sortNewest) "Newest" else "Relevance",
+                                color = PodcasterColors.TextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
                     FilterChipRow(
                         labels = listOf("All", "Channels", "Playlists", "Episodes"),
                         selected = selectedFilter,
-                        onSelect = { label ->
-                            selectedFilter = label
-                            executeSearch(query, label)
-                        },
-                        modifier = Modifier.weight(1f),
+                        onSelect = { label -> selectedFilter = label },
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { sortNewest = !sortNewest }
-                            .padding(horizontal = 4.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.SwapVert,
-                            contentDescription = null,
-                            tint = PodcasterColors.TextSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = if (sortNewest) "Newest" else "Relevance",
-                            color = PodcasterColors.TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                 }
             }
         }
 
-        if (isSearching) {
+        if (isSearching && bestMatchChannel == null && displayedResults.isEmpty()) {
             item(key = "loading") {
                 Box(
                     modifier = Modifier
@@ -393,7 +433,7 @@ fun SearchScreen(
                         text = errorMessage ?: "",
                         color = PodcasterColors.Accent,
                         fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 16.dp),
+                        modifier = Modifier.padding(vertical = 12.dp),
                     )
                 }
             }
@@ -405,7 +445,10 @@ fun SearchScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(PodcasterColors.Surface)
-                            .clickable { onOpenChannelPreview(top.url, top.sourceType) }
+                            .clickable {
+                                if (query.isNotBlank()) scope.launch { repository.recordRecentSearch(query) }
+                                onOpenChannelPreview(top.url, top.sourceType)
+                            }
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -462,7 +505,10 @@ fun SearchScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = 8.dp)
                                 .combinedClickable(
-                                    onClick = { onOpenChannelPreview(item.url, item.sourceType) },
+                                    onClick = {
+                                        if (query.isNotBlank()) scope.launch { repository.recordRecentSearch(query) }
+                                        onOpenChannelPreview(item.url, item.sourceType)
+                                    },
                                     onLongClick = { onOpenChannelPreview(item.url, item.sourceType) },
                                 ),
                             verticalAlignment = Alignment.CenterVertically,
@@ -512,7 +558,10 @@ fun SearchScreen(
                         EpisodeRow(
                             episode = item.episode,
                             showChannelName = true,
-                            onClick = { onPlayEpisode(item.episode) },
+                            onClick = {
+                                if (query.isNotBlank()) scope.launch { repository.recordRecentSearch(query) }
+                                onPlayEpisode(item.episode)
+                            },
                             onLongPress = { onEpisodeLongPress(item.episode) },
                             onToggleSave = { onToggleSave(item.episode) },
                         )
@@ -520,7 +569,7 @@ fun SearchScreen(
                 }
             }
 
-            if (hasSearched && bestMatchChannel == null && displayedResults.isEmpty() && errorMessage == null) {
+            if (hasSearched && !isSearching && bestMatchChannel == null && displayedResults.isEmpty() && errorMessage == null) {
                 item(key = "no_results") {
                     Text(
                         text = "No results for \"$query\"",

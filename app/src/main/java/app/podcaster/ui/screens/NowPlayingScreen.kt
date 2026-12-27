@@ -1,12 +1,18 @@
 package app.podcaster.ui.screens
 
-import android.app.Activity
-import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,8 +38,6 @@ import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Forward30
 import androidx.compose.material.icons.outlined.FormatListBulleted
-import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.QueueMusic
@@ -51,25 +56,28 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import app.podcaster.data.db.EpisodeChapter
 import app.podcaster.data.db.EpisodeEntity
 import app.podcaster.playback.PlaybackUiState
@@ -77,6 +85,8 @@ import app.podcaster.playback.SleepTimerMode
 import app.podcaster.ui.Formatters
 import app.podcaster.ui.theme.PodcasterColors
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private enum class PlayerSubPage {
     NONE,
@@ -88,7 +98,6 @@ private enum class PlayerSubPage {
 @Composable
 fun NowPlayingScreen(
     playbackState: PlaybackUiState,
-    exoPlayer: ExoPlayer?,
     queueEpisodes: List<EpisodeEntity>,
     onClose: () -> Unit,
     onOpenChannel: (EpisodeEntity) -> Unit,
@@ -97,7 +106,6 @@ fun NowPlayingScreen(
     onBack10: () -> Unit,
     onForward30: () -> Unit,
     onCycleSpeed: () -> Unit,
-    onSetVideoMode: (Boolean) -> Unit,
     onToggleSave: (EpisodeEntity) -> Unit,
     onEpisodeLongPress: (EpisodeEntity) -> Unit,
     onQueueItemClick: (EpisodeEntity) -> Unit,
@@ -113,66 +121,18 @@ fun NowPlayingScreen(
     val episode = playbackState.episode
     var subPage by remember { mutableStateOf(PlayerSubPage.NONE) }
     var sleepSheetOpen by remember { mutableStateOf(false) }
-    var fullscreenVideo by remember { mutableStateOf(false) }
     var draggingPos by remember { mutableStateOf<Float?>(null) }
 
-    val context = LocalContext.current
-    DisposableEffect(fullscreenVideo) {
-        val activity = context as? Activity
-        if (fullscreenVideo) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-        onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 110.dp.toPx() }
+    val playerDragOffsetY = remember { Animatable(0f) }
 
     BackHandler {
         when {
-            fullscreenVideo -> fullscreenVideo = false
             subPage != PlayerSubPage.NONE -> subPage = PlayerSubPage.NONE
             else -> onClose()
         }
-    }
-
-    if (fullscreenVideo && playbackState.isVideoMode && exoPlayer != null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = true
-                        player = exoPlayer
-                    }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) view.player = exoPlayer
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-            IconButton(
-                onClick = { fullscreenVideo = false },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(12.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(PodcasterColors.Scrim),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.FullscreenExit,
-                    contentDescription = "Exit fullscreen",
-                    tint = Color.White,
-                )
-            }
-        }
-        return
     }
 
     val sleepLabel = when (playbackState.sleepMode) {
@@ -190,7 +150,40 @@ fun NowPlayingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(PodcasterColors.Background),
+            .offset { IntOffset(0, playerDragOffsetY.value.roundToInt()) }
+            .background(PodcasterColors.Background)
+            .pointerInput(subPage) {
+                if (subPage != PlayerSubPage.NONE) return@pointerInput
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        scope.launch {
+                            if (playerDragOffsetY.value > dismissThresholdPx) {
+                                playerDragOffsetY.animateTo(
+                                    targetValue = size.height.toFloat(),
+                                    animationSpec = tween(180),
+                                )
+                                onClose()
+                            } else {
+                                playerDragOffsetY.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            playerDragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                        }
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        scope.launch {
+                            val next = (playerDragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                            playerDragOffsetY.snapTo(next)
+                        }
+                    },
+                )
+            },
     ) {
         Column(
             modifier = Modifier
@@ -198,67 +191,44 @@ fun NowPlayingScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            // Top bar: chevron-down + Audio/Video switch pill
-            Row(
+            // Top bar: drag handle + chevron-down (Audio-only player)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
                     .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 6.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(PodcasterColors.Outline),
+                )
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(44.dp),
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "Close player",
+                        contentDescription = "Minimize player",
                         tint = PodcasterColors.TextPrimary,
                         modifier = Modifier.size(28.dp),
                     )
                 }
-
-                if (playbackState.hasVideoStream) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(PodcasterColors.SurfaceVariant)
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        val audioActive = !playbackState.isVideoMode
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(if (audioActive) PodcasterColors.TextPrimary else Color.Transparent)
-                                .clickable { onSetVideoMode(false) }
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = "Audio",
-                                color = if (audioActive) PodcasterColors.Background else PodcasterColors.TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(if (!audioActive) PodcasterColors.TextPrimary else Color.Transparent)
-                                .clickable { onSetVideoMode(true) }
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = "Video",
-                                color = if (!audioActive) PodcasterColors.Background else PodcasterColors.TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
             }
 
             if (episode == null) {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text("Nothing playing", color = PodcasterColors.TextSecondary)
                 }
             } else {
@@ -269,7 +239,7 @@ fun NowPlayingScreen(
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    // 16:9 Media stage (Artwork or Video Surface)
+                    // 16:9 Artwork stage
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -281,43 +251,12 @@ fun NowPlayingScreen(
                                 onLongClick = { onEpisodeLongPress(episode) },
                             ),
                     ) {
-                        if (playbackState.isVideoMode && exoPlayer != null) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    PlayerView(ctx).apply {
-                                        useController = false
-                                        player = exoPlayer
-                                    }
-                                },
-                                update = { view ->
-                                    if (view.player !== exoPlayer) view.player = exoPlayer
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            IconButton(
-                                onClick = { fullscreenVideo = true },
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(8.dp)
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(PodcasterColors.Scrim),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Fullscreen,
-                                    contentDescription = "Fullscreen video",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        } else {
-                            AsyncImage(
-                                model = episode.thumbnailUrl,
-                                contentDescription = episode.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
+                        AsyncImage(
+                            model = episode.thumbnailUrl,
+                            contentDescription = episode.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
 
                         if (playbackState.isLoading) {
                             Box(
@@ -531,46 +470,64 @@ fun NowPlayingScreen(
             }
         }
 
-        // Slide-up full-screen Up Next view
-        if (subPage == PlayerSubPage.QUEUE && episode != null) {
-            UpNextOverlay(
-                currentEpisode = episode,
-                playbackState = playbackState,
-                queueEpisodes = queueEpisodes,
-                onClose = { subPage = PlayerSubPage.NONE },
-                onClearQueue = onClearQueue,
-                onPlayQueued = {
-                    onQueueItemClick(it)
-                    subPage = PlayerSubPage.NONE
-                },
-                onQueueItemLongPress = onQueueItemLongPress,
-                onMoveQueueItem = onMoveQueueItem,
-                onBack10 = onBack10,
-                onTogglePlayPause = onTogglePlayPause,
-                onForward30 = onForward30,
-            )
+        // Slide-up / swipe-down Up Next view
+        AnimatedVisibility(
+            visible = subPage == PlayerSubPage.QUEUE && episode != null,
+            enter = slideInVertically(initialOffsetY = { it }, animationSpec = tween(260)),
+            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(220)),
+        ) {
+            if (episode != null) {
+                SwipeableOverlayContainer(onDismiss = { subPage = PlayerSubPage.NONE }) { dragModifier ->
+                    UpNextOverlay(
+                        headerDragModifier = dragModifier,
+                        currentEpisode = episode,
+                        playbackState = playbackState,
+                        queueEpisodes = queueEpisodes,
+                        onClose = { subPage = PlayerSubPage.NONE },
+                        onClearQueue = onClearQueue,
+                        onPlayQueued = {
+                            onQueueItemClick(it)
+                            subPage = PlayerSubPage.NONE
+                        },
+                        onQueueItemLongPress = onQueueItemLongPress,
+                        onMoveQueueItem = onMoveQueueItem,
+                        onBack10 = onBack10,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onForward30 = onForward30,
+                    )
+                }
+            }
         }
 
-        // Slide-up full-screen Chapters view
-        if (subPage == PlayerSubPage.CHAPTERS && episode != null) {
-            ChaptersOverlay(
-                chapters = playbackState.chapters,
-                positionMs = playbackState.positionMs,
-                durationMs = playbackState.durationMs,
-                isPlaying = playbackState.isPlaying,
-                onClose = { subPage = PlayerSubPage.NONE },
-                onSeekToChapter = { sec ->
-                    onSeekTo(sec * 1000L)
-                    subPage = PlayerSubPage.NONE
-                },
-                onBack10 = onBack10,
-                onTogglePlayPause = onTogglePlayPause,
-                onForward30 = onForward30,
-            )
+        // Slide-up / swipe-down Chapters view
+        AnimatedVisibility(
+            visible = subPage == PlayerSubPage.CHAPTERS && episode != null,
+            enter = slideInVertically(initialOffsetY = { it }, animationSpec = tween(260)),
+            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(220)),
+        ) {
+            if (episode != null) {
+                SwipeableOverlayContainer(onDismiss = { subPage = PlayerSubPage.NONE }) { dragModifier ->
+                    ChaptersOverlay(
+                        headerDragModifier = dragModifier,
+                        chapters = playbackState.chapters,
+                        positionMs = playbackState.positionMs,
+                        durationMs = playbackState.durationMs,
+                        isPlaying = playbackState.isPlaying,
+                        onClose = { subPage = PlayerSubPage.NONE },
+                        onSeekToChapter = { sec ->
+                            onSeekTo(sec * 1000L)
+                            subPage = PlayerSubPage.NONE
+                        },
+                        onBack10 = onBack10,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onForward30 = onForward30,
+                    )
+                }
+            }
         }
     }
 
-    // Sleep timer bottom sheet matching design
+    // Sleep timer bottom sheet
     if (sleepSheetOpen) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -664,6 +621,83 @@ fun NowPlayingScreen(
 }
 
 @Composable
+private fun SwipeableOverlayContainer(
+    onDismiss: () -> Unit,
+    content: @Composable (dragModifier: Modifier) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 100.dp.toPx() }
+    val offsetY = remember { Animatable(0f) }
+
+    fun finishDrag() {
+        scope.launch {
+            if (offsetY.value > dismissThresholdPx) {
+                offsetY.animateTo(1600f, tween(170))
+                onDismiss()
+            } else {
+                offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+            }
+        }
+    }
+
+    val headerDragModifier = Modifier.pointerInput(Unit) {
+        detectVerticalDragGestures(
+            onDragEnd = { finishDrag() },
+            onDragCancel = {
+                scope.launch { offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+            },
+            onVerticalDrag = { _, dragAmount ->
+                scope.launch {
+                    offsetY.snapTo((offsetY.value + dragAmount).coerceAtLeast(0f))
+                }
+            },
+        )
+    }
+
+    val nestedConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < 0f && offsetY.value > 0f) {
+                    val consumed = available.y.coerceAtLeast(-offsetY.value)
+                    scope.launch { offsetY.snapTo((offsetY.value + consumed).coerceAtLeast(0f)) }
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (available.y > 0f && source == NestedScrollSource.UserInput) {
+                    scope.launch { offsetY.snapTo((offsetY.value + available.y).coerceAtLeast(0f)) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (offsetY.value > 0f) {
+                    finishDrag()
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .offset { IntOffset(0, offsetY.value.roundToInt()) }
+            .nestedScroll(nestedConnection),
+    ) {
+        content(headerDragModifier)
+    }
+}
+
+@Composable
 private fun SleepOptionButton(
     label: String,
     selected: Boolean,
@@ -690,6 +724,7 @@ private fun SleepOptionButton(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UpNextOverlay(
+    headerDragModifier: Modifier,
     currentEpisode: EpisodeEntity,
     playbackState: PlaybackUiState,
     queueEpisodes: List<EpisodeEntity>,
@@ -709,7 +744,7 @@ private fun UpNextOverlay(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        OverlayHeader(title = "Up next", onClose = onClose)
+        OverlayHeader(title = "Up next", onClose = onClose, modifier = headerDragModifier)
 
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -884,6 +919,7 @@ private fun UpNextOverlay(
 
 @Composable
 private fun ChaptersOverlay(
+    headerDragModifier: Modifier,
     chapters: List<EpisodeChapter>,
     positionMs: Long,
     durationMs: Long,
@@ -904,7 +940,7 @@ private fun ChaptersOverlay(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        OverlayHeader(title = "Chapters", onClose = onClose)
+        OverlayHeader(title = "Chapters", onClose = onClose, modifier = headerDragModifier)
 
         if (chapters.isEmpty()) {
             Box(
@@ -974,9 +1010,13 @@ private fun ChaptersOverlay(
 }
 
 @Composable
-private fun OverlayHeader(title: String, onClose: () -> Unit) {
+private fun OverlayHeader(
+    title: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClose)
             .padding(top = 8.dp, start = 16.dp, end = 16.dp, bottom = 8.dp),

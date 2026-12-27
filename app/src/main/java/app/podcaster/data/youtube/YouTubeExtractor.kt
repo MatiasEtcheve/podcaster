@@ -24,7 +24,6 @@ import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
-import org.schabi.newpipe.extractor.stream.VideoStream
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
@@ -66,8 +65,6 @@ data class ResolvedStreams(
     val thumbnailUrl: String,
     val durationSeconds: Long,
     val audioUrl: String,
-    val videoUrl: String?,
-    val videoIsVideoOnly: Boolean,
     val chapters: List<EpisodeChapter>,
     val resolvedAtMs: Long = System.currentTimeMillis(),
 )
@@ -301,21 +298,9 @@ class NewPipeYouTubeExtractor(
         val info = StreamInfo.getInfo(youtube, watchUrl)
 
         val bestAudio = selectBestAudioStream(info.audioStreams)
-            ?: info.videoStreams.firstOrNull { !it.content.isNullOrBlank() }?.let { null }
         val audioUrl = bestAudio?.content?.takeIf { it.isNotBlank() }
             ?: info.videoStreams.firstOrNull { !it.content.isNullOrBlank() }?.content
             ?: throw IllegalStateException("No playable audio stream found for $videoId")
-
-        val bestVideoOnly = selectBestVideoStream(info.videoOnlyStreams)
-        val bestMuxedVideo = selectBestVideoStream(info.videoStreams)
-
-        val (videoUrl, isVideoOnly) = when {
-            bestVideoOnly != null && !bestVideoOnly.content.isNullOrBlank() ->
-                bestVideoOnly.content to true
-            bestMuxedVideo != null && !bestMuxedVideo.content.isNullOrBlank() ->
-                bestMuxedVideo.content to false
-            else -> null to false
-        }
 
         val chapters = info.streamSegments.map { seg ->
             EpisodeChapter(
@@ -332,8 +317,6 @@ class NewPipeYouTubeExtractor(
             thumbnailUrl = pickBestImage(info.thumbnails),
             durationSeconds = info.duration.coerceAtLeast(0L),
             audioUrl = audioUrl,
-            videoUrl = videoUrl,
-            videoIsVideoOnly = isVideoOnly,
             chapters = chapters,
         )
     }
@@ -342,31 +325,13 @@ class NewPipeYouTubeExtractor(
         val valid = streams.filter { !it.content.isNullOrBlank() }
         if (valid.isEmpty()) return null
 
-        // Prefer original audio track over auto-dubbed tracks, then M4A/AAC or Opus around 128-160kbps
+        // Prefer original audio track over auto-dubbed tracks, then M4A/AAC or Opus around 128-192kbps
         return valid.sortedWith(
             compareByDescending<AudioStream> { it.audioTrackType == AudioTrackType.ORIGINAL || it.audioTrackType == null }
                 .thenByDescending { it.audioTrackType != AudioTrackType.DUBBED }
                 .thenByDescending { (it.format?.mimeType ?: "").contains("mp4", ignoreCase = true) || (it.format?.mimeType ?: "").contains("webm", ignoreCase = true) }
                 .thenByDescending { it.averageBitrate.coerceAtMost(192) }
         ).firstOrNull()
-    }
-
-    private fun selectBestVideoStream(streams: List<VideoStream>): VideoStream? {
-        val valid = streams.filter { !it.content.isNullOrBlank() }
-        if (valid.isEmpty()) return null
-
-        // Prefer H.264/MP4 up to 720p (reliable hardware decode, battery friendly, matching DistillPod)
-        val underOrAt720 = valid.filter { parseHeight(it.resolution) in 360..720 }
-        val pool = underOrAt720.ifEmpty { valid }
-        return pool.sortedWith(
-            compareByDescending<VideoStream> { (it.format?.mimeType ?: "").contains("mp4", ignoreCase = true) }
-                .thenByDescending { parseHeight(it.resolution) }
-        ).firstOrNull()
-    }
-
-    private fun parseHeight(resolution: String?): Int {
-        if (resolution.isNullOrBlank()) return 0
-        return Regex("(\\d+)p").find(resolution)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
     }
 
     private fun isShortOrExcluded(item: StreamInfoItem): Boolean {

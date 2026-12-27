@@ -22,7 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PushPin
@@ -58,8 +58,6 @@ import coil.compose.AsyncImage
 fun LibraryScreen(
     channels: List<ChannelEntity>,
     allEpisodes: List<EpisodeEntity>,
-    savedCount: Int,
-    onOpenSaved: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenChannel: (ChannelEntity) -> Unit,
     onChannelLongPress: (ChannelEntity) -> Unit,
@@ -183,67 +181,35 @@ fun LibraryScreen(
         if (k.isEmpty()) {
             item(key = "collections") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PodcasterColors.Surface)
+                        .clickable(onClick = onOpenHistory)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(PodcasterColors.Surface)
-                            .clickable(onClick = onOpenSaved)
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = null,
-                            tint = PodcasterColors.Accent,
-                            modifier = Modifier.size(21.dp),
-                        )
-                        Text(
-                            text = "Saved",
-                            color = PodcasterColors.TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (savedCount > 0) {
-                            Text(
-                                text = savedCount.toString(),
-                                color = PodcasterColors.TextSecondary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(PodcasterColors.Surface)
-                            .clickable(onClick = onOpenHistory)
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.History,
-                            contentDescription = null,
-                            tint = PodcasterColors.Accent,
-                            modifier = Modifier.size(21.dp),
-                        )
-                        Text(
-                            text = "History",
-                            color = PodcasterColors.TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.History,
+                        contentDescription = null,
+                        tint = PodcasterColors.Accent,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    Text(
+                        text = "History",
+                        color = PodcasterColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = PodcasterColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }

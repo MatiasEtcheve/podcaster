@@ -41,17 +41,24 @@ class PodcasterRepository(
     suspend fun getEpisode(videoId: String): EpisodeEntity? = episodeDao.getById(videoId)
     suspend fun getChannel(channelId: String): ChannelEntity? = channelDao.getById(channelId)
 
-    suspend fun searchYouTube(query: String, filter: SearchFilter): List<SearchResultItem> {
+    suspend fun searchYouTube(query: String, filter: SearchFilter, saveRecent: Boolean = false): List<SearchResultItem> {
         val trimmed = query.trim()
-        if (trimmed.isNotEmpty()) {
+        if (saveRecent && trimmed.isNotEmpty()) {
             recentSearchDao.upsert(RecentSearchEntity(query = trimmed, isLink = looksLikeLink(trimmed)))
         }
         return extractor.search(trimmed, filter)
     }
 
-    suspend fun resolveLink(input: String): ResolvedLink {
-        val trimmed = input.trim()
+    suspend fun recordRecentSearch(query: String) {
+        val trimmed = query.trim()
         if (trimmed.isNotEmpty()) {
+            recentSearchDao.upsert(RecentSearchEntity(query = trimmed, isLink = looksLikeLink(trimmed)))
+        }
+    }
+
+    suspend fun resolveLink(input: String, saveRecent: Boolean = false): ResolvedLink {
+        val trimmed = input.trim()
+        if (saveRecent && trimmed.isNotEmpty()) {
             recentSearchDao.upsert(RecentSearchEntity(query = trimmed, isLink = true))
         }
         return extractor.resolveLink(trimmed)

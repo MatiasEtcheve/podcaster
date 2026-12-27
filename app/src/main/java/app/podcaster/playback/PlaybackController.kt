@@ -12,7 +12,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -20,7 +19,6 @@ import app.podcaster.data.db.EpisodeChapter
 import app.podcaster.data.db.EpisodeEntity
 import app.podcaster.data.repository.PodcasterRepository
 import app.podcaster.data.youtube.OkHttpDownloader
-import app.podcaster.data.youtube.ResolvedStreams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,8 +47,6 @@ data class PlaybackUiState(
     val episode: EpisodeEntity? = null,
     val isPlaying: Boolean = false,
     val isLoading: Boolean = false,
-    val isVideoMode: Boolean = false,
-    val hasVideoStream: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val speed: Float = 1.0f,
@@ -76,10 +72,7 @@ class PlaybackController(
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
-    val activePlayer: StateFlow<ExoPlayer?> = PlaybackService.activePlayer
-
     private var mediaController: MediaController? = null
-    private var currentStreams: ResolvedStreams? = null
     private var loadJob: Job? = null
     private var tickerJob: Job? = null
     private var lastPersistedMs: Long = 0L
@@ -147,14 +140,13 @@ class PlaybackController(
         return player
     }
 
-    fun playEpisode(episode: EpisodeEntity, forceVideo: Boolean = false) {
+    fun playEpisode(episode: EpisodeEntity) {
         loadJob?.cancel()
         loadJob = scope.launch {
             _state.update {
                 it.copy(
                     episode = episode,
                     isLoading = true,
-                    isVideoMode = forceVideo,
                     positionMs = episode.positionMs,
                     durationMs = episode.durationSeconds * 1000L,
                     chapters = episode.parsedChapters(),
@@ -167,17 +159,14 @@ class PlaybackController(
                     repository.getEpisode(episode.videoId) ?: episode
                 }
                 val streams = repository.resolveStreamsCached(latestEpisode)
-                currentStreams = streams
 
                 val player = ensurePlayer()
                 val startPosMs = if (latestEpisode.played) 0L else latestEpisode.positionMs
-                val useVideo = forceVideo && !streams.videoUrl.isNullOrBlank()
 
-                loadIntoPlayer(
+                loadAudioIntoPlayer(
                     player = player,
                     episode = latestEpisode,
-                    streams = streams,
-                    videoMode = useVideo,
+                    audioUri = Uri.parse(streams.audioUrl),
                     seekPositionMs = startPosMs,
                     playWhenReady = true,
                 )
@@ -189,8 +178,6 @@ class PlaybackController(
                             durationSeconds = streams.durationSeconds.takeIf { d -> d > 0L } ?: latestEpisode.durationSeconds,
                         ),
                         isLoading = false,
-                        isVideoMode = useVideo,
-                        hasVideoStream = !streams.videoUrl.isNullOrBlank(),
                         positionMs = startPosMs,
                         durationMs = durationMs,
                         chapters = streams.chapters.ifEmpty { latestEpisode.parsedChapters() },
@@ -217,7 +204,7 @@ class PlaybackController(
         val current = _state.value
         val player = attachedPlayer
         if (player == null || player.mediaItemCount == 0) {
-            current.episode?.let { playEpisode(it, forceVideo = current.isVideoMode) }
+            current.episode?.let { playEpisode(it) }
             return
         }
         if (player.isPlaying) {
@@ -253,29 +240,6 @@ class PlaybackController(
         _state.update { it.copy(speed = next) }
     }
 
-    fun setVideoMode(enabled: Boolean) {
-        val cur = _state.value
-        if (cur.isVideoMode == enabled) return
-        val streams = currentStreams ?: return
-        val episode = cur.episode ?: return
-        if (enabled && streams.videoUrl.isNullOrBlank()) return
-
-        scope.launch {
-            val player = ensurePlayer()
-            val pos = player.currentPosition.coerceAtLeast(0L)
-            val wasPlaying = player.playWhenReady
-            loadIntoPlayer(
-                player = player,
-                episode = episode,
-                streams = streams,
-                videoMode = enabled,
-                seekPositionMs = pos,
-                playWhenReady = wasPlaying,
-            )
-            _state.update { it.copy(isVideoMode = enabled) }
-        }
-    }
-
     fun setSleepTimerMinutes(minutes: Int) {
         _state.update {
             it.copy(
@@ -308,17 +272,13 @@ class PlaybackController(
     }
 
     @OptIn(UnstableApi::class)
-    private fun loadIntoPlayer(
+    private fun loadAudioIntoPlayer(
         player: ExoPlayer,
         episode: EpisodeEntity,
-        streams: ResolvedStreams,
-        videoMode: Boolean,
+        audioUri: Uri,
         seekPositionMs: Long,
         playWhenReady: Boolean,
     ) {
-        val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
-            .setUserAgent(OkHttpDownloader.USER_AGENT)
-
         val metadata = MediaMetadata.Builder()
             .setTitle(episode.title)
             .setArtist(episode.channelTitle)
@@ -327,30 +287,18 @@ class PlaybackController(
 
         val audioItem = MediaItem.Builder()
             .setMediaId(episode.videoId)
-            .setUri(streams.audioUrl)
+            .setUri(audioUri)
             .setMediaMetadata(metadata)
             .build()
 
-        val sourceFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
-        val mediaSource = if (videoMode && !streams.videoUrl.isNullOrBlank()) {
-            val videoItem = MediaItem.Builder()
-                .setMediaId(episode.videoId)
-                .setUri(streams.videoUrl)
-                .setMediaMetadata(metadata)
-                .build()
-            if (streams.videoIsVideoOnly) {
-                MergingMediaSource(
-                    sourceFactory.createMediaSource(videoItem),
-                    sourceFactory.createMediaSource(audioItem),
-                )
-            } else {
-                sourceFactory.createMediaSource(videoItem)
-            }
+        if (audioUri.scheme == "file") {
+            player.setMediaItem(audioItem, seekPositionMs)
         } else {
-            sourceFactory.createMediaSource(audioItem)
+            val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
+                .setUserAgent(OkHttpDownloader.USER_AGENT)
+            val source = ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(audioItem)
+            player.setMediaSource(source, seekPositionMs)
         }
-
-        player.setMediaSource(mediaSource, seekPositionMs)
         player.setPlaybackSpeed(_state.value.speed)
         player.playWhenReady = playWhenReady
         player.prepare()
@@ -369,7 +317,6 @@ class PlaybackController(
                 val dur = player.duration.takeIf { it > 0L } ?: prevState.durationMs
                 val playing = player.isPlaying
 
-                // Handle sleep timer
                 var nextSleepMode = prevState.sleepMode
                 var nextSleepSec = prevState.sleepRemainingSec
                 if (playing) {
@@ -439,7 +386,7 @@ class PlaybackController(
         scope.launch {
             val next = withContext(Dispatchers.IO) { repository.popNextQueuedEpisode() }
             if (next != null) {
-                playEpisode(next, forceVideo = false)
+                playEpisode(next)
             }
         }
     }
