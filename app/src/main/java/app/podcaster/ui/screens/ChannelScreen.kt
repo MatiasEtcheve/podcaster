@@ -57,6 +57,7 @@ import coil.compose.AsyncImage
 fun ChannelScreen(
     channel: ChannelEntity?,
     episodes: List<EpisodeEntity>,
+    downloadProgress: Map<String, Float>,
     isFollowing: Boolean,
     isLoading: Boolean,
     errorMessage: String?,
@@ -305,6 +306,7 @@ fun ChannelScreen(
                     episode = ep,
                     showChannelName = false,
                     isNew = isNew,
+                    downloadProgress = downloadProgress[ep.videoId],
                     onClick = { onPlayEpisode(ep) },
                     onLongPress = { onEpisodeLongPress(ep) },
                     onToggleSave = { onToggleSave(ep) },

@@ -59,6 +59,7 @@ fun HomeScreen(
     playbackState: PlaybackUiState,
     continueEpisode: EpisodeEntity?,
     feedEpisodes: List<EpisodeEntity>,
+    downloadProgress: Map<String, Float>,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -311,6 +312,7 @@ fun HomeScreen(
                     EpisodeRow(
                         episode = ep,
                         showChannelName = true,
+                        downloadProgress = downloadProgress[ep.videoId],
                         onClick = { onPlayEpisode(ep) },
                         onLongPress = { onEpisodeLongPress(ep) },
                         onToggleSave = { onToggleSave(ep) },

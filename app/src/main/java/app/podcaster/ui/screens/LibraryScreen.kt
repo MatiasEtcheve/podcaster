@@ -58,6 +58,7 @@ import coil.compose.AsyncImage
 fun LibraryScreen(
     channels: List<ChannelEntity>,
     allEpisodes: List<EpisodeEntity>,
+    downloadProgress: Map<String, Float>,
     onOpenHistory: () -> Unit,
     onOpenChannel: (ChannelEntity) -> Unit,
     onChannelLongPress: (ChannelEntity) -> Unit,
@@ -343,6 +344,7 @@ fun LibraryScreen(
                 EpisodeRow(
                     episode = ep,
                     showChannelName = true,
+                    downloadProgress = downloadProgress[ep.videoId],
                     onClick = { onPlayEpisode(ep) },
                     onLongPress = { onEpisodeLongPress(ep) },
                     onToggleSave = { onToggleSave(ep) },

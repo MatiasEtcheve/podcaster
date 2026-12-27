@@ -41,9 +41,9 @@ import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Forward30
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Pause
@@ -105,6 +105,7 @@ private enum class PlayerSubPage {
 fun NowPlayingScreen(
     playbackState: PlaybackUiState,
     queueEpisodes: List<EpisodeEntity>,
+    downloadProgress: Map<String, Float>,
     onClose: () -> Unit,
     onOpenChannel: (EpisodeEntity) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -350,12 +351,23 @@ fun NowPlayingScreen(
                             onClick = { onToggleSave(episode) },
                             modifier = Modifier.size(48.dp),
                         ) {
-                            Icon(
-                                imageVector = if (episode.saved) Icons.Outlined.CheckCircle else Icons.Outlined.AddCircleOutline,
-                                contentDescription = if (episode.saved) "Remove from saved" else "Save",
-                                tint = if (episode.saved) PodcasterColors.Accent else PodcasterColors.TextSecondary,
-                                modifier = Modifier.size(30.dp),
-                            )
+                            val dlProg = downloadProgress[episode.videoId]
+                            if (dlProg != null) {
+                                CircularProgressIndicator(
+                                    progress = { dlProg },
+                                    color = PodcasterColors.Accent,
+                                    trackColor = PodcasterColors.TrackInactive,
+                                    strokeWidth = 2.6.dp,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (episode.saved) Icons.Outlined.CheckCircle else Icons.Outlined.AddCircleOutline,
+                                    contentDescription = if (episode.saved) "Remove from saved" else "Save offline",
+                                    tint = if (episode.saved) PodcasterColors.Accent else PodcasterColors.TextSecondary,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                            }
                         }
                     }
 
@@ -885,7 +897,11 @@ private fun UpNextOverlay(
                     }
                 }
             } else {
-                itemsIndexed(queueEpisodes, key = { _, ep -> ep.videoId }) { index, ep ->
+                itemsIndexed(queueEpisodes, key = { _, ep -> ep.videoId }) { _, ep ->
+                    val density = LocalDensity.current
+                    val stepPx = with(density) { 44.dp.toPx() }
+                    var accumDrag by remember(ep.videoId) { mutableStateOf(0f) }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -924,33 +940,35 @@ private fun UpNextOverlay(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Column {
-                            if (index > 0) {
-                                IconButton(
-                                    onClick = { onMoveQueueItem(ep.videoId, -1) },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.KeyboardArrowUp,
-                                        contentDescription = "Move up",
-                                        tint = PodcasterColors.TextSecondary,
-                                        modifier = Modifier.size(20.dp),
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pointerInput(ep.videoId) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { accumDrag = 0f },
+                                        onDragEnd = { accumDrag = 0f },
+                                        onDragCancel = { accumDrag = 0f },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            accumDrag += dragAmount
+                                            if (accumDrag > stepPx) {
+                                                onMoveQueueItem(ep.videoId, +1)
+                                                accumDrag -= stepPx
+                                            } else if (accumDrag < -stepPx) {
+                                                onMoveQueueItem(ep.videoId, -1)
+                                                accumDrag += stepPx
+                                            }
+                                        },
                                     )
-                                }
-                            }
-                            if (index < queueEpisodes.lastIndex) {
-                                IconButton(
-                                    onClick = { onMoveQueueItem(ep.videoId, +1) },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                                        contentDescription = "Move down",
-                                        tint = PodcasterColors.TextSecondary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DragHandle,
+                                contentDescription = "Reorder ${ep.title}",
+                                tint = PodcasterColors.TextSecondary,
+                                modifier = Modifier.size(22.dp),
+                            )
                         }
                     }
                 }

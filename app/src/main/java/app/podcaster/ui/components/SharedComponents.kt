@@ -24,6 +24,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -31,11 +34,8 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Forward30
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.PlaylistAdd
-import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.PlaylistRemove
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -272,6 +273,7 @@ fun EpisodeRow(
     episode: EpisodeEntity,
     showChannelName: Boolean = true,
     isNew: Boolean = false,
+    downloadProgress: Float? = null,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     onToggleSave: () -> Unit,
@@ -375,12 +377,24 @@ fun EpisodeRow(
             onClick = onToggleSave,
             modifier = Modifier.size(44.dp),
         ) {
-            Icon(
-                imageVector = if (episode.saved) Icons.Outlined.CheckCircle else Icons.Outlined.AddCircleOutline,
-                contentDescription = if (episode.saved) "Remove from saved" else "Save",
-                tint = if (episode.saved) PodcasterColors.Accent else PodcasterColors.TextSecondary,
-                modifier = Modifier.size(24.dp),
-            )
+            if (downloadProgress != null) {
+                Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        progress = { downloadProgress },
+                        color = PodcasterColors.Accent,
+                        trackColor = PodcasterColors.TrackInactive,
+                        strokeWidth = 2.2.dp,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = if (episode.saved) Icons.Outlined.CheckCircle else Icons.Outlined.AddCircleOutline,
+                    contentDescription = if (episode.saved) "Remove from saved" else "Save offline",
+                    tint = if (episode.saved) PodcasterColors.Accent else PodcasterColors.TextSecondary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
         }
     }
 }
@@ -512,10 +526,10 @@ fun buildEpisodeContextActions(
         add(ContextSheetAction(Icons.Outlined.VerticalAlignTop, "Move to top", onMoveToTop))
         add(ContextSheetAction(Icons.Outlined.PlaylistRemove, "Remove from queue", onToggleQueue))
     } else {
-        add(ContextSheetAction(Icons.Outlined.PlaylistPlay, "Play next", onPlayNext))
+        add(ContextSheetAction(Icons.AutoMirrored.Outlined.PlaylistPlay, "Play next", onPlayNext))
         add(
             ContextSheetAction(
-                if (isQueued) Icons.Outlined.PlaylistRemove else Icons.Outlined.PlaylistAdd,
+                if (isQueued) Icons.Outlined.PlaylistRemove else Icons.AutoMirrored.Outlined.PlaylistAdd,
                 if (isQueued) "Remove from queue" else "Add to queue",
                 onToggleQueue,
             )
@@ -524,7 +538,7 @@ fun buildEpisodeContextActions(
     add(
         ContextSheetAction(
             if (episode.saved) Icons.Outlined.CheckCircle else Icons.Outlined.AddCircleOutline,
-            if (episode.saved) "Remove from saved" else "Save",
+            if (episode.saved) "Remove from saved" else "Save offline",
             onToggleSave,
         )
     )
@@ -540,7 +554,7 @@ fun buildEpisodeContextActions(
             )
         )
     }
-    add(ContextSheetAction(Icons.Outlined.OpenInNew, "Open on YouTube", onOpenYouTube))
+    add(ContextSheetAction(Icons.AutoMirrored.Outlined.OpenInNew, "Open on YouTube", onOpenYouTube))
 }
 
 fun buildChannelContextActions(
@@ -553,14 +567,14 @@ fun buildChannelContextActions(
     onUnfollow: () -> Unit,
 ): List<ContextSheetAction> = listOf(
     ContextSheetAction(Icons.Outlined.PlayArrow, "Play latest", onPlayLatest),
-    ContextSheetAction(Icons.Outlined.PlaylistAdd, "Add unplayed to queue", onAddUnplayedToQueue),
+    ContextSheetAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "Add unplayed to queue", onAddUnplayedToQueue),
     ContextSheetAction(
         Icons.Outlined.PushPin,
         if (channel.pinned) "Unpin" else "Pin to top",
         onTogglePin,
     ),
     ContextSheetAction(Icons.Outlined.Done, "Mark all as played", onMarkAllPlayed),
-    ContextSheetAction(Icons.Outlined.OpenInNew, "Open on YouTube", onOpenYouTube),
+    ContextSheetAction(Icons.AutoMirrored.Outlined.OpenInNew, "Open on YouTube", onOpenYouTube),
     ContextSheetAction(Icons.Outlined.Close, "Unfollow", onUnfollow),
 )
 

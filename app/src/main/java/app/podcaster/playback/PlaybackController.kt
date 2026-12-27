@@ -17,6 +17,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.podcaster.data.db.EpisodeChapter
 import app.podcaster.data.db.EpisodeEntity
+import app.podcaster.data.download.EpisodeDownloadManager
 import app.podcaster.data.repository.PodcasterRepository
 import app.podcaster.data.youtube.OkHttpDownloader
 import app.podcaster.data.youtube.SkipSegment
@@ -83,6 +84,7 @@ data class PlaybackUiState(
 class PlaybackController(
     private val context: Context,
     private val repository: PodcasterRepository,
+    private val downloadManager: EpisodeDownloadManager,
     private val sponsorBlock: SponsorBlockClient,
     private val httpClient: OkHttpClient,
 ) {
@@ -193,7 +195,17 @@ class PlaybackController(
                     repository.ensureEpisodeStored(episode)
                     repository.getEpisode(episode.videoId) ?: episode
                 }
-                val streams = repository.resolveStreamsCached(latestEpisode)
+                val localFile = downloadManager.getLocalAudioFile(latestEpisode.videoId)
+                val (audioUri, resolvedDurationSec, resolvedChapters) = if (localFile != null) {
+                    Triple(Uri.fromFile(localFile), latestEpisode.durationSeconds, latestEpisode.parsedChapters())
+                } else {
+                    val streams = repository.resolveStreamsCached(latestEpisode)
+                    Triple(
+                        Uri.parse(streams.audioUrl),
+                        streams.durationSeconds.takeIf { it > 0L } ?: latestEpisode.durationSeconds,
+                        streams.chapters.ifEmpty { latestEpisode.parsedChapters() },
+                    )
+                }
 
                 val player = ensurePlayer()
                 val startPosMs = if (latestEpisode.played) 0L else latestEpisode.positionMs
@@ -201,21 +213,19 @@ class PlaybackController(
                 loadAudioIntoPlayer(
                     player = player,
                     episode = latestEpisode,
-                    audioUri = Uri.parse(streams.audioUrl),
+                    audioUri = audioUri,
                     seekPositionMs = startPosMs,
                     playWhenReady = true,
                 )
 
-                val durationMs = (streams.durationSeconds.takeIf { it > 0L } ?: latestEpisode.durationSeconds) * 1000L
+                val durationMs = resolvedDurationSec * 1000L
                 _state.update {
                     it.copy(
-                        episode = latestEpisode.copy(
-                            durationSeconds = streams.durationSeconds.takeIf { d -> d > 0L } ?: latestEpisode.durationSeconds,
-                        ),
+                        episode = latestEpisode.copy(durationSeconds = resolvedDurationSec),
                         isLoading = false,
                         positionMs = startPosMs,
                         durationMs = durationMs,
-                        chapters = streams.chapters.ifEmpty { latestEpisode.parsedChapters() },
+                        chapters = resolvedChapters,
                         errorMessage = null,
                     )
                 }

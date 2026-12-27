@@ -157,6 +157,10 @@ class PodcasterRepository(
         episodeDao.setSaved(episode.videoId, !current.saved)
     }
 
+    suspend fun setSaved(videoId: String, saved: Boolean) {
+        episodeDao.setSaved(videoId, saved)
+    }
+
     suspend fun setPlayed(episode: EpisodeEntity, played: Boolean) {
         ensureEpisodeStored(episode)
         episodeDao.setPlayed(episode.videoId, played)

@@ -64,6 +64,7 @@ fun PodcasterNavApp(
     onConsumeSharedUrl: () -> Unit,
 ) {
     val repository = container.repository
+    val downloadManager = container.downloadManager
     val playback = container.playback
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -75,6 +76,7 @@ fun PodcasterNavApp(
     val continueEpisode by repository.observeContinueListening().collectAsState(initial = null)
     val queueEpisodes by repository.observeQueue().collectAsState(initial = emptyList())
     val recentSearches by repository.observeRecentSearches().collectAsState(initial = emptyList())
+    val downloadProgress by downloadManager.progress.collectAsState()
     val playbackState by playback.state.collectAsState()
     val incomingSharedUrl by sharedUrlFlow.collectAsState()
 
@@ -211,6 +213,7 @@ fun PodcasterNavApp(
                                 playbackState = playbackState,
                                 continueEpisode = continueEpisode,
                                 feedEpisodes = feedEpisodes,
+                                downloadProgress = downloadProgress,
                                 isRefreshing = isRefreshing,
                                 onRefresh = ::refreshFeed,
                                 onOpenHistory = { navigateTo(NavRoute.History) },
@@ -221,13 +224,14 @@ fun PodcasterNavApp(
                                     playerOpen = true
                                 },
                                 onTogglePlayPause = { playback.togglePlayPause() },
-                                onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
+                                onToggleSave = { ep -> downloadManager.toggleSaveAndDownload(ep) },
                                 onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
                             )
 
                             MainTab.LIBRARY -> LibraryScreen(
                                 channels = channels,
                                 allEpisodes = feedEpisodes,
+                                downloadProgress = downloadProgress,
                                 onOpenHistory = { navigateTo(NavRoute.History) },
                                 onOpenChannel = { ch ->
                                     val type = runCatching { SourceType.valueOf(ch.sourceType) }.getOrDefault(SourceType.CHANNEL)
@@ -239,7 +243,7 @@ fun PodcasterNavApp(
                                     playerOpen = true
                                 },
                                 onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
-                                onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
+                                onToggleSave = { ep -> downloadManager.toggleSaveAndDownload(ep) },
                                 onSearchYouTube = { q ->
                                     pendingSearchQuery = q.takeIf { it.isNotBlank() }
                                     selectTab(MainTab.SEARCH)
@@ -252,6 +256,7 @@ fun PodcasterNavApp(
                                 followedChannels = channels,
                                 recentSearches = recentSearches,
                                 savedIds = savedIds,
+                                downloadProgress = downloadProgress,
                                 onConsumeInitialQuery = { pendingSearchQuery = null },
                                 onOpenChannelPreview = { url, type ->
                                     openChannelDetail(null, url, type)
@@ -269,7 +274,7 @@ fun PodcasterNavApp(
                                     playerOpen = true
                                 },
                                 onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
-                                onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
+                                onToggleSave = { ep -> downloadManager.toggleSaveAndDownload(ep) },
                             )
                         }
                     }
@@ -278,13 +283,14 @@ fun PodcasterNavApp(
                         title = "History",
                         emptyMessage = "Your listening history is empty.",
                         episodes = historyEpisodes,
+                        downloadProgress = downloadProgress,
                         onBack = ::navigateBack,
                         onPlayEpisode = { ep ->
                             playback.playEpisode(ep)
                             playerOpen = true
                         },
                         onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
-                        onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
+                        onToggleSave = { ep -> downloadManager.toggleSaveAndDownload(ep) },
                     )
 
                     is NavRoute.Channel -> {
@@ -304,6 +310,7 @@ fun PodcasterNavApp(
                         ChannelScreen(
                             channel = shownChannel,
                             episodes = shownEpisodes,
+                            downloadProgress = downloadProgress,
                             isFollowing = followedChannel != null,
                             isLoading = previewLoading,
                             errorMessage = previewError,
@@ -330,7 +337,7 @@ fun PodcasterNavApp(
                                 playerOpen = true
                             },
                             onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
-                            onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
+                            onToggleSave = { ep -> downloadManager.toggleSaveAndDownload(ep) },
                         )
                     }
                 }
@@ -365,6 +372,7 @@ fun PodcasterNavApp(
             NowPlayingScreen(
                 playbackState = playbackState,
                 queueEpisodes = queueEpisodes,
+                downloadProgress = downloadProgress,
                 onClose = { playerOpen = false },
                 onOpenChannel = { ep ->
                     if (ep.channelUrl.isNotBlank()) {
@@ -377,7 +385,7 @@ fun PodcasterNavApp(
                 onBack10 = { playback.seekBack10s() },
                 onForward30 = { playback.seekForward30s() },
                 onCycleSpeed = { playback.cycleSpeed() },
-                onToggleSave = { ep -> scope.launch { repository.toggleSaved(ep) } },
+                onToggleSave = { ep -> downloadManager.toggleSaveAndDownload(ep) },
                 onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
                 onQueueItemClick = { ep ->
                     scope.launch { repository.removeFromQueue(ep.videoId) }
@@ -425,7 +433,7 @@ fun PodcasterNavApp(
                                 else repository.addToQueue(ep)
                             }
                         },
-                        onToggleSave = { scope.launch { repository.toggleSaved(ep) } },
+                        onToggleSave = { downloadManager.toggleSaveAndDownload(ep) },
                         onGoToChannel = {
                             openChannelDetail(ep.channelId, ep.channelUrl, SourceType.CHANNEL)
                         },

@@ -78,6 +78,7 @@ fun SearchScreen(
     followedChannels: List<ChannelEntity>,
     recentSearches: List<RecentSearchEntity>,
     savedIds: Set<String>,
+    downloadProgress: Map<String, Float>,
     onConsumeInitialQuery: () -> Unit,
     onOpenChannelPreview: (url: String, sourceType: SourceType) -> Unit,
     onFollowChannel: (url: String, sourceType: SourceType) -> Unit,
@@ -558,6 +559,7 @@ fun SearchScreen(
                         EpisodeRow(
                             episode = item.episode,
                             showChannelName = true,
+                            downloadProgress = downloadProgress[item.episode.videoId],
                             onClick = {
                                 if (query.isNotBlank()) scope.launch { repository.recordRecentSearch(query) }
                                 onPlayEpisode(item.episode)

@@ -2,6 +2,7 @@ package app.podcaster
 
 import android.app.Application
 import app.podcaster.data.db.PodcasterDatabase
+import app.podcaster.data.download.EpisodeDownloadManager
 import app.podcaster.data.repository.PodcasterRepository
 import app.podcaster.data.youtube.NewPipeYouTubeExtractor
 import app.podcaster.data.youtube.OkHttpDownloader
@@ -22,7 +23,8 @@ class AppContainer(app: Application) {
     val extractor: NewPipeYouTubeExtractor = NewPipeYouTubeExtractor(httpClient)
     val sponsorBlock: SponsorBlockClient = SponsorBlockClient(httpClient)
     val repository: PodcasterRepository = PodcasterRepository(database, extractor)
-    val playback: PlaybackController = PlaybackController(app, repository, sponsorBlock, httpClient)
+    val downloadManager: EpisodeDownloadManager = EpisodeDownloadManager(app, repository, httpClient)
+    val playback: PlaybackController = PlaybackController(app, repository, downloadManager, sponsorBlock, httpClient)
 }
 
 class PodcasterApp : Application() {

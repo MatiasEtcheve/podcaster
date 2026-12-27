@@ -33,6 +33,7 @@ fun CollectionScreen(
     title: String,
     emptyMessage: String,
     episodes: List<EpisodeEntity>,
+    downloadProgress: Map<String, Float>,
     onBack: () -> Unit,
     onPlayEpisode: (EpisodeEntity) -> Unit,
     onEpisodeLongPress: (EpisodeEntity) -> Unit,
@@ -90,6 +91,7 @@ fun CollectionScreen(
                 EpisodeRow(
                     episode = ep,
                     showChannelName = true,
+                    downloadProgress = downloadProgress[ep.videoId],
                     onClick = { onPlayEpisode(ep) },
                     onLongPress = { onEpisodeLongPress(ep) },
                     onToggleSave = { onToggleSave(ep) },
