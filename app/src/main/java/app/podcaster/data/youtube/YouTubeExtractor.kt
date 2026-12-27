@@ -10,11 +10,13 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.schabi.newpipe.extractor.Image
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
@@ -69,11 +71,28 @@ data class ResolvedStreams(
     val resolvedAtMs: Long = System.currentTimeMillis(),
 )
 
+data class EpisodePageCursor(
+    val sourceType: SourceType,
+    val channelId: String,
+    val channelTitle: String,
+    val channelUrl: String,
+    val nextPage: Page,
+    val tabHandler: ListLinkHandler? = null,
+    val oldestTimestampMs: Long,
+)
+
+data class ChannelEpisodesResult(
+    val channel: ChannelEntity,
+    val episodes: List<EpisodeEntity>,
+    val nextCursor: EpisodePageCursor?,
+)
+
 interface YouTubeExtractor {
     suspend fun search(query: String, filter: SearchFilter): List<SearchResultItem>
     suspend fun resolveLink(rawInput: String): ResolvedLink
-    suspend fun fetchChannelWithEpisodes(channelUrl: String): Pair<ChannelEntity, List<EpisodeEntity>>
-    suspend fun fetchPlaylistWithEpisodes(playlistUrl: String): Pair<ChannelEntity, List<EpisodeEntity>>
+    suspend fun fetchChannelWithEpisodes(channelUrl: String): ChannelEpisodesResult
+    suspend fun fetchPlaylistWithEpisodes(playlistUrl: String): ChannelEpisodesResult
+    suspend fun fetchMoreEpisodes(cursor: EpisodePageCursor): Pair<List<EpisodeEntity>, EpisodePageCursor?>
     suspend fun resolveStreams(videoId: String): ResolvedStreams
 }
 
@@ -185,21 +204,21 @@ class NewPipeYouTubeExtractor(
             }
 
             isPlaylist -> {
-                val (playlistChannel, episodes) = fetchPlaylistWithEpisodes(normalizedUrl)
-                ResolvedLink(channel = playlistChannel, episodes = episodes)
+                val res = fetchPlaylistWithEpisodes(normalizedUrl)
+                ResolvedLink(channel = res.channel, episodes = res.episodes)
             }
 
             else -> {
-                val (channel, episodes) = fetchChannelWithEpisodes(normalizedUrl)
-                ResolvedLink(channel = channel, episodes = episodes)
+                val res = fetchChannelWithEpisodes(normalizedUrl)
+                ResolvedLink(channel = res.channel, episodes = res.episodes)
             }
         }
     }
 
-    override suspend fun fetchChannelWithEpisodes(channelUrl: String): Pair<ChannelEntity, List<EpisodeEntity>> =
+    override suspend fun fetchChannelWithEpisodes(channelUrl: String): ChannelEpisodesResult =
         withContext(Dispatchers.IO) {
             val info = ChannelInfo.getInfo(youtube, channelUrl)
-            val canonicalId = info.id?.takeIf { it.isNotBlank() } ?: extractCanonicalChannelId(info.url)
+            val canonicalId = info.id.takeIf { it.isNotBlank() } ?: extractCanonicalChannelId(info.url)
             val handle = extractHandleOrFallback(channelUrl, info.url, info.name.orEmpty())
             val channel = ChannelEntity(
                 id = canonicalId,
@@ -227,12 +246,8 @@ class NewPipeYouTubeExtractor(
                 emptyMap()
             }
 
-            val items = if (videosTab != null) {
-                val tabInfo = ChannelTabInfo.getInfo(youtube, videosTab)
-                tabInfo.relatedItems
-            } else {
-                emptyList()
-            }
+            val tabInfo = if (videosTab != null) ChannelTabInfo.getInfo(youtube, videosTab) else null
+            val items = tabInfo?.relatedItems.orEmpty()
 
             val now = System.currentTimeMillis()
             val episodes = items.mapIndexedNotNull { idx, item ->
@@ -246,19 +261,34 @@ class NewPipeYouTubeExtractor(
 
                 val exactPublished = atomDates[ep.videoId]
                     ?: ep.publishedAtMs.takeIf { it > 0L }
-                    // Preserve newest-first ordering even when relative dates are missing
                     ?: (now - idx * 60_000L)
 
                 ep.copy(publishedAtMs = exactPublished)
             }
 
-            channel to episodes
+            val nextPage = tabInfo?.nextPage
+            val oldestTs = episodes.minOfOrNull { it.publishedAtMs } ?: (now - 3600_000L)
+            val cursor = if (videosTab != null && Page.isValid(nextPage)) {
+                EpisodePageCursor(
+                    sourceType = SourceType.CHANNEL,
+                    channelId = canonicalId,
+                    channelTitle = channel.title,
+                    channelUrl = channel.url,
+                    nextPage = nextPage!!,
+                    tabHandler = videosTab,
+                    oldestTimestampMs = oldestTs,
+                )
+            } else {
+                null
+            }
+
+            ChannelEpisodesResult(channel = channel, episodes = episodes, nextCursor = cursor)
         }
 
-    override suspend fun fetchPlaylistWithEpisodes(playlistUrl: String): Pair<ChannelEntity, List<EpisodeEntity>> =
+    override suspend fun fetchPlaylistWithEpisodes(playlistUrl: String): ChannelEpisodesResult =
         withContext(Dispatchers.IO) {
             val info = PlaylistInfo.getInfo(youtube, playlistUrl)
-            val rawId = info.id?.takeIf { it.isNotBlank() } ?: extractPlaylistId(playlistUrl) ?: playlistUrl
+            val rawId = info.id.takeIf { it.isNotBlank() } ?: extractPlaylistId(playlistUrl) ?: playlistUrl
             val canonicalId = if (rawId.startsWith("playlist:")) rawId else "playlist:$rawId"
             val playlistChannel = ChannelEntity(
                 id = canonicalId,
@@ -290,7 +320,79 @@ class NewPipeYouTubeExtractor(
                 ep.copy(publishedAtMs = exactPublished)
             }
 
-            playlistChannel to episodes
+            val nextPage = info.nextPage
+            val oldestTs = episodes.minOfOrNull { it.publishedAtMs } ?: (now - 3600_000L)
+            val cursor = if (Page.isValid(nextPage)) {
+                EpisodePageCursor(
+                    sourceType = SourceType.PLAYLIST,
+                    channelId = canonicalId,
+                    channelTitle = playlistChannel.title,
+                    channelUrl = playlistChannel.url,
+                    nextPage = nextPage!!,
+                    tabHandler = null,
+                    oldestTimestampMs = oldestTs,
+                )
+            } else {
+                null
+            }
+
+            ChannelEpisodesResult(channel = playlistChannel, episodes = episodes, nextCursor = cursor)
+        }
+
+    override suspend fun fetchMoreEpisodes(cursor: EpisodePageCursor): Pair<List<EpisodeEntity>, EpisodePageCursor?> =
+        withContext(Dispatchers.IO) {
+            val baseTs = cursor.oldestTimestampMs - 60_000L
+            when (cursor.sourceType) {
+                SourceType.CHANNEL -> {
+                    val tabHandler = cursor.tabHandler ?: return@withContext emptyList<EpisodeEntity>() to null
+                    val pageResult = ChannelTabInfo.getMoreItems(youtube, tabHandler, cursor.nextPage)
+                    val episodes = pageResult.items.mapIndexedNotNull { idx, item ->
+                        val stream = item as? StreamInfoItem ?: return@mapIndexedNotNull null
+                        if (isShortOrExcluded(stream)) return@mapIndexedNotNull null
+                        val ep = stream.toEpisodeEntity(
+                            fallbackChannelId = cursor.channelId,
+                            fallbackChannelTitle = cursor.channelTitle,
+                            fallbackChannelUrl = cursor.channelUrl,
+                        ) ?: return@mapIndexedNotNull null
+                        val ts = ep.publishedAtMs.takeIf { it > 0L } ?: (baseTs - idx * 60_000L)
+                        ep.copy(publishedAtMs = ts)
+                    }
+                    val nextPage = pageResult.nextPage
+                    val nextCursor = if (Page.isValid(nextPage) && episodes.isNotEmpty()) {
+                        cursor.copy(
+                            nextPage = nextPage!!,
+                            oldestTimestampMs = episodes.minOfOrNull { it.publishedAtMs } ?: baseTs,
+                        )
+                    } else {
+                        null
+                    }
+                    episodes to nextCursor
+                }
+
+                SourceType.PLAYLIST -> {
+                    val pageResult = PlaylistInfo.getMoreItems(youtube, cursor.channelUrl, cursor.nextPage)
+                    val episodes = pageResult.items.mapIndexedNotNull { idx, item ->
+                        if (isShortOrExcluded(item)) return@mapIndexedNotNull null
+                        val ep = item.toEpisodeEntity(
+                            fallbackChannelId = cursor.channelId,
+                            fallbackChannelTitle = item.uploaderName?.takeIf { it.isNotBlank() } ?: cursor.channelTitle,
+                            fallbackChannelUrl = item.uploaderUrl.orEmpty().ifBlank { cursor.channelUrl },
+                        ) ?: return@mapIndexedNotNull null
+                        val ts = ep.publishedAtMs.takeIf { it > 0L } ?: (baseTs - idx * 60_000L)
+                        ep.copy(publishedAtMs = ts)
+                    }
+                    val nextPage = pageResult.nextPage
+                    val nextCursor = if (Page.isValid(nextPage) && episodes.isNotEmpty()) {
+                        cursor.copy(
+                            nextPage = nextPage!!,
+                            oldestTimestampMs = episodes.minOfOrNull { it.publishedAtMs } ?: baseTs,
+                        )
+                    } else {
+                        null
+                    }
+                    episodes to nextCursor
+                }
+            }
         }
 
     override suspend fun resolveStreams(videoId: String): ResolvedStreams = withContext(Dispatchers.IO) {

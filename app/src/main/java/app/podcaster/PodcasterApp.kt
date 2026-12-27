@@ -4,6 +4,7 @@ import android.app.Application
 import app.podcaster.data.db.PodcasterDatabase
 import app.podcaster.data.download.EpisodeDownloadManager
 import app.podcaster.data.repository.PodcasterRepository
+import app.podcaster.data.sync.FeedRefreshWorker
 import app.podcaster.data.youtube.NewPipeYouTubeExtractor
 import app.podcaster.data.youtube.OkHttpDownloader
 import app.podcaster.data.youtube.SponsorBlockClient
@@ -35,5 +36,6 @@ class PodcasterApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         NewPipe.init(OkHttpDownloader(container.httpClient))
+        FeedRefreshWorker.schedule(this)
     }
 }

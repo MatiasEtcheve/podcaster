@@ -6,6 +6,8 @@ import app.podcaster.data.db.PodcasterDatabase
 import app.podcaster.data.db.QueueEntity
 import app.podcaster.data.db.RecentSearchEntity
 import app.podcaster.data.db.SourceType
+import app.podcaster.data.youtube.ChannelEpisodesResult
+import app.podcaster.data.youtube.EpisodePageCursor
 import app.podcaster.data.youtube.ResolvedLink
 import app.podcaster.data.youtube.ResolvedStreams
 import app.podcaster.data.youtube.SearchFilter
@@ -26,6 +28,7 @@ class PodcasterRepository(
 
     private val streamCacheMutex = Mutex()
     private val streamCache = mutableMapOf<String, ResolvedStreams>()
+    private val paginationCursors = mutableMapOf<String, EpisodePageCursor>()
 
     fun observeChannels(): Flow<List<ChannelEntity>> = channelDao.observeAll()
     fun observeChannel(channelId: String): Flow<ChannelEntity?> = channelDao.observeById(channelId)
@@ -65,10 +68,11 @@ class PodcasterRepository(
     }
 
     suspend fun followSource(url: String, sourceType: SourceType): ChannelEntity {
-        val (channel, episodes) = when (sourceType) {
+        val result = when (sourceType) {
             SourceType.CHANNEL -> extractor.fetchChannelWithEpisodes(url)
             SourceType.PLAYLIST -> extractor.fetchPlaylistWithEpisodes(url)
         }
+        val channel = result.channel
         val existing = channelDao.getById(channel.id)
         val merged = if (existing != null) {
             channel.copy(
@@ -80,7 +84,12 @@ class PodcasterRepository(
             channel
         }
         channelDao.upsert(merged)
-        upsertEpisodesPreservingState(episodes)
+        upsertEpisodesPreservingState(result.episodes)
+        if (result.nextCursor != null) {
+            paginationCursors[merged.id] = result.nextCursor
+        } else {
+            paginationCursors.remove(merged.id)
+        }
         return merged
     }
 
@@ -102,33 +111,62 @@ class PodcasterRepository(
         channelDao.setLastSeen(channelId, System.currentTimeMillis())
     }
 
-    suspend fun refreshChannel(channel: ChannelEntity): List<EpisodeEntity> {
+    suspend fun refreshChannel(channel: ChannelEntity): Boolean {
         val type = runCatching { SourceType.valueOf(channel.sourceType) }.getOrDefault(SourceType.CHANNEL)
-        val (fresh, episodes) = when (type) {
+        val result = when (type) {
             SourceType.CHANNEL -> extractor.fetchChannelWithEpisodes(channel.url)
             SourceType.PLAYLIST -> extractor.fetchPlaylistWithEpisodes(channel.url)
         }
         channelDao.upsert(
-            fresh.copy(
+            result.channel.copy(
                 id = channel.id,
                 pinned = channel.pinned,
                 followedAt = channel.followedAt,
                 lastSeenAt = channel.lastSeenAt,
             )
         )
-        val fixedEpisodes = episodes.map { it.copy(channelId = channel.id) }
+        val fixedEpisodes = result.episodes.map { it.copy(channelId = channel.id) }
         upsertEpisodesPreservingState(fixedEpisodes)
-        return fixedEpisodes
+        val cursor = result.nextCursor?.copy(channelId = channel.id)
+        if (cursor != null) {
+            paginationCursors[channel.id] = cursor
+        } else {
+            paginationCursors.remove(channel.id)
+        }
+        return cursor != null
+    }
+
+    fun hasMoreEpisodes(channelId: String): Boolean = paginationCursors.containsKey(channelId)
+
+    suspend fun loadMoreEpisodesForFollowed(channelId: String): Boolean {
+        val cursor = paginationCursors[channelId] ?: return false
+        val (more, nextCursor) = extractor.fetchMoreEpisodes(cursor)
+        val fixed = more.map { it.copy(channelId = channelId) }
+        upsertEpisodesPreservingState(fixed)
+        if (nextCursor != null) {
+            paginationCursors[channelId] = nextCursor.copy(channelId = channelId)
+        } else {
+            paginationCursors.remove(channelId)
+        }
+        return nextCursor != null
+    }
+
+    suspend fun fetchMorePreviewEpisodes(cursor: EpisodePageCursor): Pair<List<EpisodeEntity>, EpisodePageCursor?> {
+        return extractor.fetchMoreEpisodes(cursor)
     }
 
     suspend fun refreshAllChannels() {
         val channels = channelDao.getAll()
         for (channel in channels) {
-            runCatching { refreshChannel(channel) }
+            try {
+                refreshChannel(channel)
+            } catch (_: Exception) {
+                // Continue refreshing remaining channels
+            }
         }
     }
 
-    suspend fun fetchPreviewChannel(url: String, sourceType: SourceType): Pair<ChannelEntity, List<EpisodeEntity>> {
+    suspend fun fetchPreviewChannel(url: String, sourceType: SourceType): ChannelEpisodesResult {
         return when (sourceType) {
             SourceType.CHANNEL -> extractor.fetchChannelWithEpisodes(url)
             SourceType.PLAYLIST -> extractor.fetchPlaylistWithEpisodes(url)

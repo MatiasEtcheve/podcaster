@@ -24,6 +24,7 @@ import app.podcaster.AppContainer
 import app.podcaster.data.db.ChannelEntity
 import app.podcaster.data.db.EpisodeEntity
 import app.podcaster.data.db.SourceType
+import app.podcaster.data.youtube.EpisodePageCursor
 import app.podcaster.ui.components.BottomNavBar
 import app.podcaster.ui.components.ContextMenuSheet
 import app.podcaster.ui.components.MainTab
@@ -95,9 +96,12 @@ fun PodcasterNavApp(
     var isRefreshing by remember { mutableStateOf(false) }
     var contextMenu by remember { mutableStateOf<ActiveContextMenu?>(null) }
 
-    // Preview state when browsing an unfollowed channel/playlist
+    // Preview & pagination state for ChannelScreen
     var previewChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var previewEpisodes by remember { mutableStateOf<List<EpisodeEntity>>(emptyList()) }
+    var previewNextCursor by remember { mutableStateOf<EpisodePageCursor?>(null) }
+    var followedHasMore by remember { mutableStateOf(false) }
+    var isLoadingMore by remember { mutableStateOf(false) }
     var previewLoading by remember { mutableStateOf(false) }
     var previewError by remember { mutableStateOf<String?>(null) }
 
@@ -165,24 +169,30 @@ fun PodcasterNavApp(
         playerOpen = false
 
         if (followed != null) {
+            previewNextCursor = null
+            followedHasMore = repository.hasMoreEpisodes(followed.id)
             scope.launch {
                 repository.markChannelSeen(followed.id)
                 previewLoading = true
                 previewError = null
                 runCatching { repository.refreshChannel(followed) }
+                    .onSuccess { hasMore -> followedHasMore = hasMore }
                     .onFailure { previewError = it.message }
                 previewLoading = false
             }
         } else {
             previewChannel = null
             previewEpisodes = emptyList()
+            previewNextCursor = null
+            followedHasMore = false
             scope.launch {
                 previewLoading = true
                 previewError = null
                 runCatching { repository.fetchPreviewChannel(channelUrl, sourceType) }
-                    .onSuccess { (ch, eps) ->
-                        previewChannel = ch
-                        previewEpisodes = eps
+                    .onSuccess { res ->
+                        previewChannel = res.channel
+                        previewEpisodes = res.episodes
+                        previewNextCursor = res.nextCursor
                     }
                     .onFailure { previewError = it.message ?: "Failed to load channel" }
                 previewLoading = false
@@ -313,6 +323,8 @@ fun PodcasterNavApp(
                             downloadProgress = downloadProgress,
                             isFollowing = followedChannel != null,
                             isLoading = previewLoading,
+                            hasMore = if (followedChannel != null) followedHasMore else previewNextCursor != null,
+                            isLoadingMore = isLoadingMore,
                             errorMessage = previewError,
                             onBack = ::navigateBack,
                             onToggleFollow = {
@@ -321,7 +333,8 @@ fun PodcasterNavApp(
                                         repository.unfollowSource(followedChannel.id)
                                     } else {
                                         runCatching {
-                                            repository.followSource(route.channelUrl, route.sourceType)
+                                            val saved = repository.followSource(route.channelUrl, route.sourceType)
+                                            followedHasMore = repository.hasMoreEpisodes(saved.id)
                                         }
                                     }
                                 }
@@ -330,6 +343,27 @@ fun PodcasterNavApp(
                                 shownEpisodes.firstOrNull()?.let { ep ->
                                     playback.playEpisode(ep)
                                     playerOpen = true
+                                }
+                            },
+                            onLoadMore = {
+                                if (isLoadingMore) return@ChannelScreen
+                                scope.launch {
+                                    isLoadingMore = true
+                                    if (followedChannel != null) {
+                                        runCatching { repository.loadMoreEpisodesForFollowed(followedChannel.id) }
+                                            .onSuccess { followedHasMore = it }
+                                    } else {
+                                        val cur = previewNextCursor
+                                        if (cur != null) {
+                                            runCatching { repository.fetchMorePreviewEpisodes(cur) }
+                                                .onSuccess { (more, next) ->
+                                                    val seen = previewEpisodes.map { it.videoId }.toSet()
+                                                    previewEpisodes = previewEpisodes + more.filter { it.videoId !in seen }
+                                                    previewNextCursor = next
+                                                }
+                                        }
+                                    }
+                                    isLoadingMore = false
                                 }
                             },
                             onPlayEpisode = { ep ->

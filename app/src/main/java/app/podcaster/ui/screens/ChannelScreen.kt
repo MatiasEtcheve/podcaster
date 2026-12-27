@@ -60,10 +60,13 @@ fun ChannelScreen(
     downloadProgress: Map<String, Float>,
     isFollowing: Boolean,
     isLoading: Boolean,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
     errorMessage: String?,
     onBack: () -> Unit,
     onToggleFollow: () -> Unit,
     onPlayLatest: () -> Unit,
+    onLoadMore: () -> Unit,
     onPlayEpisode: (EpisodeEntity) -> Unit,
     onEpisodeLongPress: (EpisodeEntity) -> Unit,
     onToggleSave: (EpisodeEntity) -> Unit,
@@ -311,6 +314,42 @@ fun ChannelScreen(
                     onLongPress = { onEpisodeLongPress(ep) },
                     onToggleSave = { onToggleSave(ep) },
                 )
+            }
+
+            if (hasMore && query.isBlank()) {
+                item(key = "load_more") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(PodcasterColors.SurfaceVariant)
+                                .clickable(enabled = !isLoadingMore, onClick = onLoadMore)
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isLoadingMore) {
+                                CircularProgressIndicator(
+                                    color = PodcasterColors.Accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = "Load more episodes",
+                                    color = PodcasterColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
