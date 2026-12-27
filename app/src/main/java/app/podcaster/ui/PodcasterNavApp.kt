@@ -373,6 +373,7 @@ fun PodcasterNavApp(
                 },
                 onTogglePlayPause = { playback.togglePlayPause() },
                 onSeekTo = { playback.seekTo(it) },
+                onUndoSkip = { playback.undoSkip() },
                 onBack10 = { playback.seekBack10s() },
                 onForward30 = { playback.seekForward30s() },
                 onCycleSpeed = { playback.cycleSpeed() },

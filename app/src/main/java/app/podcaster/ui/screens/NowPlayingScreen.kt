@@ -8,10 +8,13 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,13 +37,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Forward30
-import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Pause
@@ -51,8 +54,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -64,7 +65,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -80,6 +84,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.podcaster.data.db.EpisodeChapter
 import app.podcaster.data.db.EpisodeEntity
+import app.podcaster.data.youtube.SkipSegment
+import app.podcaster.data.youtube.SponsorCategory
 import app.podcaster.playback.PlaybackUiState
 import app.podcaster.playback.SleepTimerMode
 import app.podcaster.ui.Formatters
@@ -103,6 +109,7 @@ fun NowPlayingScreen(
     onOpenChannel: (EpisodeEntity) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
+    onUndoSkip: () -> Unit,
     onBack10: () -> Unit,
     onForward30: () -> Unit,
     onCycleSpeed: () -> Unit,
@@ -258,6 +265,48 @@ fun NowPlayingScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
 
+                        playbackState.skipToast?.let { toast ->
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(10.dp)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(PodcasterColors.Background)
+                                    .padding(start = 14.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(segmentColor(toast.segment.category)),
+                                )
+                                Text(
+                                    text = "${toast.segment.category.displayName} skipped",
+                                    color = PodcasterColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .clickable(onClick = onUndoSkip)
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Undo",
+                                        color = PodcasterColors.Accent,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+
                         if (playbackState.isLoading) {
                             Box(
                                 modifier = Modifier
@@ -319,27 +368,27 @@ fun NowPlayingScreen(
                         )
                     }
 
-                    // Scrubber + elapsed / remaining
+                    // Custom 8dp Scrubber with SponsorBlock segment overlays + elapsed / remaining
                     Column(modifier = Modifier.fillMaxWidth()) {
                         val durMs = playbackState.durationMs.coerceAtLeast(1L)
                         val sliderVal = draggingPos ?: playbackState.positionMs.toFloat().coerceIn(0f, durMs.toFloat())
-                        Slider(
-                            value = sliderVal,
-                            onValueChange = { draggingPos = it },
-                            onValueChangeFinished = {
-                                draggingPos?.let { onSeekTo(it.toLong()) }
+                        PodcasterScrubber(
+                            positionMs = sliderVal,
+                            durationMs = durMs.toFloat(),
+                            segments = playbackState.activeSkipSegments,
+                            onDrag = { draggingPos = it },
+                            onSeekCommit = { targetMs ->
                                 draggingPos = null
+                                onSeekTo(targetMs)
                             },
-                            valueRange = 0f..durMs.toFloat(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = PodcasterColors.TextPrimary,
-                                activeTrackColor = PodcasterColors.Accent,
-                                inactiveTrackColor = PodcasterColors.TrackInactive,
-                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         val shownPosMs = sliderVal.toLong()
-                        val shownLeftMs = (durMs - shownPosMs).coerceAtLeast(0L)
+                        val shownLeftMs = if (draggingPos != null) {
+                            (durMs - shownPosMs).coerceAtLeast(0L)
+                        } else {
+                            playbackState.remainingMs
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -452,7 +501,7 @@ fun NowPlayingScreen(
                 ) {
                     IconButton(onClick = { subPage = PlayerSubPage.CHAPTERS }, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.Outlined.FormatListBulleted,
+                            imageVector = Icons.AutoMirrored.Outlined.FormatListBulleted,
                             contentDescription = "Chapters",
                             tint = if (playbackState.chapters.isNotEmpty()) PodcasterColors.TextPrimary else PodcasterColors.TextSecondary,
                             modifier = Modifier.size(26.dp),
@@ -460,7 +509,7 @@ fun NowPlayingScreen(
                     }
                     IconButton(onClick = { subPage = PlayerSubPage.QUEUE }, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.Outlined.QueueMusic,
+                            imageVector = Icons.AutoMirrored.Outlined.QueueMusic,
                             contentDescription = "Up next",
                             tint = PodcasterColors.TextPrimary,
                             modifier = Modifier.size(26.dp),
@@ -1104,6 +1153,116 @@ private fun OverlayTransportBar(
                     modifier = Modifier.size(32.dp),
                 )
             }
+        }
+    }
+}
+
+private fun segmentColor(category: SponsorCategory): Color = when (category) {
+    SponsorCategory.INTRO -> PodcasterColors.SegmentIntro
+    SponsorCategory.SPONSOR -> PodcasterColors.SegmentSponsor
+    SponsorCategory.SELF_PROMO -> PodcasterColors.SegmentSelfPromo
+    SponsorCategory.OUTRO -> PodcasterColors.SegmentOutro
+}
+
+@Composable
+private fun PodcasterScrubber(
+    positionMs: Float,
+    durationMs: Float,
+    segments: List<SkipSegment>,
+    onDrag: (Float) -> Unit,
+    onSeekCommit: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val safeDur = durationMs.coerceAtLeast(1f)
+    val fraction = (positionMs / safeDur).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .pointerInput(safeDur) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onSeekCommit((frac * safeDur).toLong())
+                }
+            }
+            .pointerInput(safeDur) {
+                var currentFrac = fraction
+                detectHorizontalDragGestures(
+                    onDragStart = { startOffset ->
+                        currentFrac = (startOffset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onDrag(currentFrac * safeDur)
+                    },
+                    onDragEnd = {
+                        onSeekCommit((currentFrac * safeDur).toLong())
+                    },
+                    onDragCancel = {
+                        onSeekCommit((currentFrac * safeDur).toLong())
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        currentFrac = (currentFrac + dragAmount / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onDrag(currentFrac * safeDur)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp),
+        ) {
+            val trackHeight = 8.dp.toPx()
+            val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+            val trackTop = (size.height - trackHeight) / 2f
+            val thumbRadius = 9.dp.toPx()
+            val ringRadius = 12.dp.toPx()
+
+            // Base inactive track (#3A4C51)
+            drawRoundRect(
+                color = PodcasterColors.TrackInactive,
+                topLeft = Offset(0f, trackTop),
+                size = Size(size.width, trackHeight),
+                cornerRadius = corner,
+            )
+
+            // Active played track (#FFB067)
+            val playedWidth = (size.width * fraction).coerceIn(0f, size.width)
+            if (playedWidth > 0f) {
+                drawRoundRect(
+                    color = PodcasterColors.Accent,
+                    topLeft = Offset(0f, trackTop),
+                    size = Size(playedWidth, trackHeight),
+                    cornerRadius = corner,
+                )
+            }
+
+            // SponsorBlock colored segment overlays
+            for (seg in segments) {
+                val leftFrac = (seg.startMs.toFloat() / safeDur).coerceIn(0f, 1f)
+                val rightFrac = (seg.endMs.toFloat() / safeDur).coerceIn(leftFrac, 1f)
+                val leftX = size.width * leftFrac
+                val widthX = (size.width * (rightFrac - leftFrac)).coerceAtLeast(2.dp.toPx())
+                drawRect(
+                    color = segmentColor(seg.category),
+                    topLeft = Offset(leftX, trackTop),
+                    size = Size(widthX.coerceAtMost(size.width - leftX), trackHeight),
+                )
+            }
+
+            // Thumb with #10191C outer ring + #EEF3F1 inner circle (matching Podcast app.html)
+            val thumbX = (size.width * fraction).coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
+            val centerY = size.height / 2f
+            drawCircle(
+                color = PodcasterColors.Background,
+                radius = ringRadius,
+                center = Offset(thumbX, centerY),
+            )
+            drawCircle(
+                color = PodcasterColors.TextPrimary,
+                radius = thumbRadius,
+                center = Offset(thumbX, centerY),
+            )
         }
     }
 }

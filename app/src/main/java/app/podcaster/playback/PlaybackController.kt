@@ -19,6 +19,8 @@ import app.podcaster.data.db.EpisodeChapter
 import app.podcaster.data.db.EpisodeEntity
 import app.podcaster.data.repository.PodcasterRepository
 import app.podcaster.data.youtube.OkHttpDownloader
+import app.podcaster.data.youtube.SkipSegment
+import app.podcaster.data.youtube.SponsorBlockClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +45,11 @@ enum class SleepTimerMode {
     END_OF_EPISODE,
 }
 
+data class SkipToast(
+    val segment: SkipSegment,
+    val ticksRemaining: Int = 6,
+)
+
 data class PlaybackUiState(
     val episode: EpisodeEntity? = null,
     val isPlaying: Boolean = false,
@@ -51,20 +58,32 @@ data class PlaybackUiState(
     val durationMs: Long = 0L,
     val speed: Float = 1.0f,
     val chapters: List<EpisodeChapter> = emptyList(),
+    val skipSegments: List<SkipSegment> = emptyList(),
+    val keptSegmentIds: Set<String> = emptySet(),
+    val skipToast: SkipToast? = null,
     val sleepMode: SleepTimerMode = SleepTimerMode.OFF,
     val sleepRemainingSec: Int = 0,
     val errorMessage: String? = null,
 ) {
+    val activeSkipSegments: List<SkipSegment>
+        get() = skipSegments.filter { it.uuid !in keptSegmentIds }
+
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     val remainingMs: Long
-        get() = (durationMs - positionMs).coerceAtLeast(0L)
+        get() {
+            val upcomingSkipped = activeSkipSegments.sumOf { seg ->
+                (seg.endMs - maxOf(seg.startMs, positionMs)).coerceAtLeast(0L)
+            }
+            return (durationMs - positionMs - upcomingSkipped).coerceAtLeast(0L)
+        }
 }
 
 class PlaybackController(
     private val context: Context,
     private val repository: PodcasterRepository,
+    private val sponsorBlock: SponsorBlockClient,
     private val httpClient: OkHttpClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -74,6 +93,7 @@ class PlaybackController(
 
     private var mediaController: MediaController? = null
     private var loadJob: Job? = null
+    private var sponsorJob: Job? = null
     private var tickerJob: Job? = null
     private var lastPersistedMs: Long = 0L
     private var attachedPlayer: ExoPlayer? = null
@@ -119,9 +139,20 @@ class PlaybackController(
                             chapters = ep.parsedChapters(),
                         )
                     }
+                    fetchSponsorSegments(ep.videoId)
                 } else if (ep != null && _state.value.episode?.videoId == ep.videoId) {
                     _state.update { it.copy(episode = ep) }
                 }
+            }
+        }
+    }
+
+    private fun fetchSponsorSegments(videoId: String) {
+        sponsorJob?.cancel()
+        sponsorJob = scope.launch {
+            val segs = sponsorBlock.fetchSegments(videoId)
+            if (_state.value.episode?.videoId == videoId) {
+                _state.update { it.copy(skipSegments = segs) }
             }
         }
     }
@@ -142,6 +173,7 @@ class PlaybackController(
 
     fun playEpisode(episode: EpisodeEntity) {
         loadJob?.cancel()
+        fetchSponsorSegments(episode.videoId)
         loadJob = scope.launch {
             _state.update {
                 it.copy(
@@ -150,6 +182,9 @@ class PlaybackController(
                     positionMs = episode.positionMs,
                     durationMs = episode.durationSeconds * 1000L,
                     chapters = episode.parsedChapters(),
+                    skipSegments = if (it.episode?.videoId == episode.videoId) it.skipSegments else emptyList(),
+                    keptSegmentIds = emptySet(),
+                    skipToast = null,
                     errorMessage = null,
                 )
             }
@@ -214,22 +249,55 @@ class PlaybackController(
         }
     }
 
-    fun seekTo(positionMs: Long) {
-        val player = attachedPlayer
-        val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(1L))
-        if (player != null && player.mediaItemCount > 0) {
-            player.seekTo(clamped)
+    fun seekTo(positionMs: Long, applySponsorSkip: Boolean = true) {
+        val cur = _state.value
+        val maxDur = cur.durationMs.coerceAtLeast(1L)
+        var target = positionMs.coerceIn(0L, maxDur)
+        var toast: SkipToast? = null
+
+        if (applySponsorSkip) {
+            val hit = cur.activeSkipSegments.firstOrNull { target in it.startMs until it.endMs }
+            if (hit != null) {
+                target = hit.endMs.coerceAtMost(maxDur)
+                toast = SkipToast(hit)
+            }
         }
-        _state.update { it.copy(positionMs = clamped) }
+
+        val player = attachedPlayer
+        if (player != null && player.mediaItemCount > 0) {
+            player.seekTo(target)
+        }
+        _state.update { it.copy(positionMs = target, skipToast = toast) }
         persistCurrentPosition()
     }
 
+    fun undoSkip() {
+        val toast = _state.value.skipToast ?: return
+        val seg = toast.segment
+        _state.update {
+            it.copy(
+                keptSegmentIds = it.keptSegmentIds + seg.uuid,
+                skipToast = null,
+            )
+        }
+        seekTo(seg.startMs, applySponsorSkip = false)
+    }
+
     fun seekBack10s() {
-        seekTo(_state.value.positionMs - 10_000L)
+        val cur = _state.value
+        val rawTarget = (cur.positionMs - 10_000L).coerceAtLeast(0L)
+        // If rewinding lands inside a skipped segment, jump neatly before it so playback doesn't bounce forward
+        val hit = cur.activeSkipSegments.firstOrNull { rawTarget in it.startMs until it.endMs }
+        val target = if (hit != null) {
+            (hit.startMs - (hit.endMs - rawTarget)).coerceAtLeast(0L)
+        } else {
+            rawTarget
+        }
+        seekTo(target, applySponsorSkip = true)
     }
 
     fun seekForward30s() {
-        seekTo(_state.value.positionMs + 30_000L)
+        seekTo(_state.value.positionMs + 30_000L, applySponsorSkip = true)
     }
 
     fun cycleSpeed() {
@@ -308,18 +376,35 @@ class PlaybackController(
         tickerJob?.cancel()
         tickerJob = scope.launch {
             while (isActive) {
-                delay(1000L)
+                delay(500L)
                 val player = attachedPlayer ?: continue
                 if (player.mediaItemCount == 0) continue
 
                 val prevState = _state.value
-                val pos = player.currentPosition.coerceAtLeast(0L)
+                var pos = player.currentPosition.coerceAtLeast(0L)
                 val dur = player.duration.takeIf { it > 0L } ?: prevState.durationMs
                 val playing = player.isPlaying
 
+                var nextToast = prevState.skipToast?.let { toast ->
+                    val nextTicks = toast.ticksRemaining - 1
+                    if (nextTicks <= 0) null else toast.copy(ticksRemaining = nextTicks)
+                }
+
+                // Auto-skip SponsorBlock segments during active playback
+                if (playing) {
+                    val hit = prevState.activeSkipSegments.firstOrNull { pos in it.startMs until (it.endMs - 250L) }
+                    if (hit != null) {
+                        val jumpTarget = hit.endMs.coerceAtMost(dur.coerceAtLeast(1L))
+                        player.seekTo(jumpTarget)
+                        pos = jumpTarget
+                        nextToast = SkipToast(hit, ticksRemaining = 12) // ~6 seconds at 500ms tick
+                    }
+                }
+
                 var nextSleepMode = prevState.sleepMode
                 var nextSleepSec = prevState.sleepRemainingSec
-                if (playing) {
+                // Decrement sleep timer every second (even ticks)
+                if (playing && (System.currentTimeMillis() / 500L) % 2L == 0L) {
                     when (prevState.sleepMode) {
                         SleepTimerMode.TIMED -> {
                             nextSleepSec = (prevState.sleepRemainingSec - 1).coerceAtLeast(0)
@@ -350,6 +435,7 @@ class PlaybackController(
                         positionMs = pos,
                         durationMs = dur,
                         isPlaying = playing,
+                        skipToast = nextToast,
                         sleepMode = nextSleepMode,
                         sleepRemainingSec = nextSleepSec,
                     )

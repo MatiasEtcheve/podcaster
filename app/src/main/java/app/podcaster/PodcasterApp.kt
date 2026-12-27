@@ -5,6 +5,7 @@ import app.podcaster.data.db.PodcasterDatabase
 import app.podcaster.data.repository.PodcasterRepository
 import app.podcaster.data.youtube.NewPipeYouTubeExtractor
 import app.podcaster.data.youtube.OkHttpDownloader
+import app.podcaster.data.youtube.SponsorBlockClient
 import app.podcaster.playback.PlaybackController
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.NewPipe
@@ -19,8 +20,9 @@ class AppContainer(app: Application) {
 
     val database: PodcasterDatabase = PodcasterDatabase.build(app)
     val extractor: NewPipeYouTubeExtractor = NewPipeYouTubeExtractor(httpClient)
+    val sponsorBlock: SponsorBlockClient = SponsorBlockClient(httpClient)
     val repository: PodcasterRepository = PodcasterRepository(database, extractor)
-    val playback: PlaybackController = PlaybackController(app, repository, httpClient)
+    val playback: PlaybackController = PlaybackController(app, repository, sponsorBlock, httpClient)
 }
 
 class PodcasterApp : Application() {
