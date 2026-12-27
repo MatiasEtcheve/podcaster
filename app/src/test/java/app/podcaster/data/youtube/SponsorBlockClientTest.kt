@@ -34,6 +34,16 @@ class SponsorBlockClientTest {
     }
 
     @Test
+    fun parsesRealYouTubeSponsorBlockPayload() {
+        val realJson = """[{"videoID":"hUxNZjJjIeQ","segments":[{"category":"sponsor","actionType":"skip","segment":[201.571,286.863],"UUID":"a0e71ac05fdafed5b2fc7f6251aa95228d43dfcdb309cba8e1975dc19e047a5b7","videoDuration":1247.701,"locked":0,"votes":0,"description":""}]}]"""
+        val segs = SponsorBlockClient.parseHashPrefixResponse(realJson, "hUxNZjJjIeQ")
+        assertEquals(1, segs.size)
+        assertEquals(SponsorCategory.SPONSOR, segs[0].category)
+        assertEquals(201_571L, segs[0].startMs)
+        assertEquals(286_863L, segs[0].endMs)
+    }
+
+    @Test
     fun computesFourHexCharSha256Prefix() {
         val prefix = SponsorBlockClient.sha256Prefix("dQw4w9WgXcQ")
         assertEquals(4, prefix.length)

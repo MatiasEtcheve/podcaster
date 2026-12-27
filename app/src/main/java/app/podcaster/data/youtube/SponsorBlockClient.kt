@@ -49,7 +49,7 @@ class SponsorBlockClient(
             cache[videoId]?.let { return it }
         }
 
-        val fetched = withContext(Dispatchers.IO) {
+        val fetched: List<SkipSegment>? = withContext(Dispatchers.IO) {
             runCatching {
                 val prefix = sha256Prefix(videoId)
                 val url =
@@ -59,20 +59,23 @@ class SponsorBlockClient(
                     .header("User-Agent", "PodcasterAndroid/0.1")
                     .build()
                 client.newCall(request).execute().use { resp ->
-                    if (resp.code == 404) return@use emptyList()
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val body = resp.body?.string().orEmpty()
-                    parseHashPrefixResponse(body, videoId)
+                    when {
+                        resp.code == 404 -> emptyList()
+                        resp.isSuccessful -> parseHashPrefixResponse(resp.body?.string().orEmpty(), videoId)
+                        else -> null
+                    }
                 }
             }.onFailure {
                 Log.d("Podcaster", "SponsorBlock fetch skipped for $videoId: ${it.message}")
-            }.getOrDefault(emptyList())
+            }.getOrNull()
         }
 
-        cacheMutex.withLock {
-            cache[videoId] = fetched
+        if (fetched != null) {
+            cacheMutex.withLock {
+                cache[videoId] = fetched
+            }
         }
-        return fetched
+        return fetched.orEmpty()
     }
 
     companion object {

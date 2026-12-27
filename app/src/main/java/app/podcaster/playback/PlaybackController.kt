@@ -194,24 +194,36 @@ class PlaybackController(
 
     fun playEpisode(episode: EpisodeEntity) {
         loadJob?.cancel()
-        rawSponsorSegments = emptyList()
-        fetchSponsorSegments(episode.videoId)
+        val sameEpisode = _state.value.episode?.videoId == episode.videoId
+        if (!sameEpisode) {
+            rawSponsorSegments = emptyList()
+        }
         val defaultSpeed = settingsRepository.settings.value.defaultPlaybackSpeed
+        val initialSegments = if (sameEpisode) {
+            rawSponsorSegments.filter { settingsRepository.settings.value.isCategoryEnabled(it.category) }
+        } else {
+            emptyList()
+        }
+
+        // Update state with the new episode BEFORE fetching SponsorBlock segments so
+        // fast cache hits don't get overwritten or dropped by a stale episode check.
+        _state.update {
+            it.copy(
+                episode = episode,
+                isLoading = true,
+                positionMs = episode.positionMs,
+                durationMs = episode.durationSeconds * 1000L,
+                speed = defaultSpeed,
+                chapters = episode.parsedChapters(),
+                skipSegments = initialSegments,
+                keptSegmentIds = if (sameEpisode) it.keptSegmentIds else emptySet(),
+                skipToast = null,
+                errorMessage = null,
+            )
+        }
+        fetchSponsorSegments(episode.videoId)
+
         loadJob = scope.launch {
-            _state.update {
-                it.copy(
-                    episode = episode,
-                    isLoading = true,
-                    positionMs = episode.positionMs,
-                    durationMs = episode.durationSeconds * 1000L,
-                    speed = defaultSpeed,
-                    chapters = episode.parsedChapters(),
-                    skipSegments = emptyList(),
-                    keptSegmentIds = emptySet(),
-                    skipToast = null,
-                    errorMessage = null,
-                )
-            }
             try {
                 val latestEpisode = withContext(Dispatchers.IO) {
                     repository.ensureEpisodeStored(episode)
