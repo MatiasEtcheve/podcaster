@@ -9,6 +9,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -18,12 +21,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.podcaster.AppContainer
 import app.podcaster.data.db.ChannelEntity
 import app.podcaster.data.db.EpisodeEntity
 import app.podcaster.data.db.SourceType
+import app.podcaster.data.download.StorageStats
+import app.podcaster.data.sync.FeedRefreshWorker
 import app.podcaster.data.youtube.EpisodePageCursor
 import app.podcaster.ui.components.BottomNavBar
 import app.podcaster.ui.components.ContextMenuSheet
@@ -37,10 +47,14 @@ import app.podcaster.ui.screens.CollectionScreen
 import app.podcaster.ui.screens.HomeScreen
 import app.podcaster.ui.screens.LibraryScreen
 import app.podcaster.ui.screens.NowPlayingScreen
+import app.podcaster.ui.screens.ProfileScreen
 import app.podcaster.ui.screens.SearchScreen
 import app.podcaster.ui.theme.PodcasterColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed interface NavRoute {
     data class Tab(val tab: MainTab) : NavRoute
@@ -66,6 +80,7 @@ fun PodcasterNavApp(
 ) {
     val repository = container.repository
     val downloadManager = container.downloadManager
+    val settingsRepo = container.settings
     val playback = container.playback
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -78,8 +93,31 @@ fun PodcasterNavApp(
     val queueEpisodes by repository.observeQueue().collectAsState(initial = emptyList())
     val recentSearches by repository.observeRecentSearches().collectAsState(initial = emptyList())
     val downloadProgress by downloadManager.progress.collectAsState()
+    val settings by settingsRepo.settings.collectAsState()
     val playbackState by playback.state.collectAsState()
     val incomingSharedUrl by sharedUrlFlow.collectAsState()
+
+    var bannerMessage by remember { mutableStateOf<String?>(null) }
+    var storageStats by remember { mutableStateOf(StorageStats(0, 0L, 0L)) }
+
+    LaunchedEffect(Unit) {
+        downloadManager.messages.collect { msg ->
+            bannerMessage = msg
+        }
+    }
+
+    LaunchedEffect(bannerMessage) {
+        if (bannerMessage != null) {
+            delay(3000L)
+            bannerMessage = null
+        }
+    }
+
+    fun refreshStorageStats() {
+        scope.launch {
+            storageStats = withContext(Dispatchers.IO) { downloadManager.computeStorageStats() }
+        }
+    }
 
     val backStack = remember { mutableStateListOf<NavRoute>(NavRoute.Tab(MainTab.HOME)) }
     val currentRoute = backStack.lastOrNull() ?: NavRoute.Tab(MainTab.HOME)
@@ -286,6 +324,42 @@ fun PodcasterNavApp(
                                 onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
                                 onToggleSave = { ep -> downloadManager.toggleSaveAndDownload(ep) },
                             )
+
+                            MainTab.PROFILE -> ProfileScreen(
+                                settings = settings,
+                                channelCount = channels.size,
+                                playedCount = historyEpisodes.count { it.played },
+                                savedCount = savedEpisodes.size,
+                                storageStats = storageStats,
+                                onRefreshStorage = ::refreshStorageStats,
+                                onSetWifiOnlyDownloads = { settingsRepo.setWifiOnlyDownloads(it) },
+                                onSetSponsorBlockEnabled = { settingsRepo.setSponsorBlockEnabled(it) },
+                                onSetSponsorCategory = { cat, on -> settingsRepo.setCategoryEnabled(cat, on) },
+                                onSetDefaultSpeed = { sp ->
+                                    settingsRepo.setDefaultPlaybackSpeed(sp)
+                                    playback.setPlaybackSpeed(sp)
+                                },
+                                onSetSkipBackSeconds = { settingsRepo.setSkipBackSeconds(it) },
+                                onSetSkipForwardSeconds = { settingsRepo.setSkipForwardSeconds(it) },
+                                onSetBackgroundRefresh = { enabled ->
+                                    settingsRepo.setBackgroundRefreshEnabled(enabled)
+                                    if (enabled) FeedRefreshWorker.schedule(context)
+                                    else FeedRefreshWorker.cancel(context)
+                                },
+                                onClearStreamCache = {
+                                    scope.launch(Dispatchers.IO) {
+                                        container.clearMediaCache()
+                                        refreshStorageStats()
+                                    }
+                                    bannerMessage = "Stream cache cleared"
+                                },
+                                onDeleteAllDownloads = {
+                                    downloadManager.deleteAllDownloads {
+                                        refreshStorageStats()
+                                    }
+                                    bannerMessage = "All offline downloads deleted"
+                                },
+                            )
                         }
                     }
 
@@ -384,7 +458,7 @@ fun PodcasterNavApp(
                     playbackState = playbackState,
                     onOpenPlayer = { playerOpen = true },
                     onTogglePlayPause = { playback.togglePlayPause() },
-                    onForward30 = { playback.seekForward30s() },
+                    onForward30 = { playback.seekForward() },
                     onLongPress = {
                         playbackState.episode?.let { contextMenu = ActiveContextMenu.Episode(it) }
                     },
@@ -416,8 +490,8 @@ fun PodcasterNavApp(
                 onTogglePlayPause = { playback.togglePlayPause() },
                 onSeekTo = { playback.seekTo(it) },
                 onUndoSkip = { playback.undoSkip() },
-                onBack10 = { playback.seekBack10s() },
-                onForward30 = { playback.seekForward30s() },
+                onBack10 = { playback.seekBack() },
+                onForward30 = { playback.seekForward() },
                 onCycleSpeed = { playback.cycleSpeed() },
                 onToggleSave = { ep -> downloadManager.toggleSaveAndDownload(ep) },
                 onEpisodeLongPress = { ep -> contextMenu = ActiveContextMenu.Episode(ep) },
@@ -513,6 +587,24 @@ fun PodcasterNavApp(
             }
 
             null -> Unit
+        }
+
+        bannerMessage?.let { msg ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 148.dp, start = 16.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(PodcasterColors.Surface)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    text = msg,
+                    color = PodcasterColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }

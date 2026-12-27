@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.VerticalAlignTop
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,6 +77,7 @@ enum class MainTab(val label: String) {
     HOME("Home"),
     LIBRARY("Library"),
     SEARCH("Search"),
+    PROFILE("Profile"),
 }
 
 @Composable
@@ -97,7 +99,7 @@ fun BottomNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(68.dp)
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -108,6 +110,7 @@ fun BottomNavBar(
                     MainTab.HOME -> if (active) Icons.Rounded.Home else Icons.Outlined.Home
                     MainTab.LIBRARY -> if (active) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic
                     MainTab.SEARCH -> if (active) Icons.Rounded.Search else Icons.Outlined.Search
+                    MainTab.PROFILE -> if (active) Icons.Rounded.Person else Icons.Outlined.Person
                 }
                 Column(
                     modifier = Modifier

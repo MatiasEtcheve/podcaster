@@ -10,7 +10,8 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaController
@@ -19,7 +20,8 @@ import app.podcaster.data.db.EpisodeChapter
 import app.podcaster.data.db.EpisodeEntity
 import app.podcaster.data.download.EpisodeDownloadManager
 import app.podcaster.data.repository.PodcasterRepository
-import app.podcaster.data.youtube.OkHttpDownloader
+import app.podcaster.data.settings.AppSettings
+import app.podcaster.data.settings.SettingsRepository
 import app.podcaster.data.youtube.SkipSegment
 import app.podcaster.data.youtube.SponsorBlockClient
 import kotlinx.coroutines.CoroutineScope
@@ -48,7 +50,7 @@ enum class SleepTimerMode {
 
 data class SkipToast(
     val segment: SkipSegment,
-    val ticksRemaining: Int = 6,
+    val ticksRemaining: Int = 12,
 )
 
 data class PlaybackUiState(
@@ -81,18 +83,24 @@ data class PlaybackUiState(
         }
 }
 
+@OptIn(UnstableApi::class)
 class PlaybackController(
     private val context: Context,
     private val repository: PodcasterRepository,
     private val downloadManager: EpisodeDownloadManager,
     private val sponsorBlock: SponsorBlockClient,
+    private val settingsRepository: SettingsRepository,
     private val httpClient: OkHttpClient,
+    private val mediaCache: SimpleCache,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val _state = MutableStateFlow(PlaybackUiState())
+    private val _state = MutableStateFlow(
+        PlaybackUiState(speed = settingsRepository.settings.value.defaultPlaybackSpeed),
+    )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    private var rawSponsorSegments: List<SkipSegment> = emptyList()
     private var mediaController: MediaController? = null
     private var loadJob: Job? = null
     private var sponsorJob: Job? = null
@@ -131,6 +139,11 @@ class PlaybackController(
     init {
         startTicker()
         scope.launch {
+            settingsRepository.settings.collect { settings ->
+                applySponsorSettings(settings)
+            }
+        }
+        scope.launch {
             repository.observeContinueListening().collect { ep ->
                 if (_state.value.episode == null && ep != null) {
                     _state.update {
@@ -149,12 +162,18 @@ class PlaybackController(
         }
     }
 
+    private fun applySponsorSettings(settings: AppSettings) {
+        val filtered = rawSponsorSegments.filter { settings.isCategoryEnabled(it.category) }
+        _state.update { it.copy(skipSegments = filtered) }
+    }
+
     private fun fetchSponsorSegments(videoId: String) {
         sponsorJob?.cancel()
         sponsorJob = scope.launch {
             val segs = sponsorBlock.fetchSegments(videoId)
             if (_state.value.episode?.videoId == videoId) {
-                _state.update { it.copy(skipSegments = segs) }
+                rawSponsorSegments = segs
+                applySponsorSettings(settingsRepository.settings.value)
             }
         }
     }
@@ -175,7 +194,9 @@ class PlaybackController(
 
     fun playEpisode(episode: EpisodeEntity) {
         loadJob?.cancel()
+        rawSponsorSegments = emptyList()
         fetchSponsorSegments(episode.videoId)
+        val defaultSpeed = settingsRepository.settings.value.defaultPlaybackSpeed
         loadJob = scope.launch {
             _state.update {
                 it.copy(
@@ -183,8 +204,9 @@ class PlaybackController(
                     isLoading = true,
                     positionMs = episode.positionMs,
                     durationMs = episode.durationSeconds * 1000L,
+                    speed = defaultSpeed,
                     chapters = episode.parsedChapters(),
-                    skipSegments = if (it.episode?.videoId == episode.videoId) it.skipSegments else emptyList(),
+                    skipSegments = emptyList(),
                     keptSegmentIds = emptySet(),
                     skipToast = null,
                     errorMessage = null,
@@ -293,10 +315,10 @@ class PlaybackController(
         seekTo(seg.startMs, applySponsorSkip = false)
     }
 
-    fun seekBack10s() {
+    fun seekBack() {
+        val deltaMs = settingsRepository.settings.value.skipBackSeconds * 1000L
         val cur = _state.value
-        val rawTarget = (cur.positionMs - 10_000L).coerceAtLeast(0L)
-        // If rewinding lands inside a skipped segment, jump neatly before it so playback doesn't bounce forward
+        val rawTarget = (cur.positionMs - deltaMs).coerceAtLeast(0L)
         val hit = cur.activeSkipSegments.firstOrNull { rawTarget in it.startMs until it.endMs }
         val target = if (hit != null) {
             (hit.startMs - (hit.endMs - rawTarget)).coerceAtLeast(0L)
@@ -306,16 +328,21 @@ class PlaybackController(
         seekTo(target, applySponsorSkip = true)
     }
 
-    fun seekForward30s() {
-        seekTo(_state.value.positionMs + 30_000L, applySponsorSkip = true)
+    fun seekForward() {
+        val deltaMs = settingsRepository.settings.value.skipForwardSeconds * 1000L
+        seekTo(_state.value.positionMs + deltaMs, applySponsorSkip = true)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        attachedPlayer?.setPlaybackSpeed(speed)
+        _state.update { it.copy(speed = speed) }
     }
 
     fun cycleSpeed() {
         val current = _state.value.speed
         val idx = SPEEDS.indexOfFirst { kotlin.math.abs(it - current) < 0.05f }
         val next = SPEEDS[(idx + 1) % SPEEDS.size]
-        attachedPlayer?.setPlaybackSpeed(next)
-        _state.update { it.copy(speed = next) }
+        setPlaybackSpeed(next)
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
@@ -349,7 +376,6 @@ class PlaybackController(
         _state.update { it.copy(sleepMode = SleepTimerMode.OFF, sleepRemainingSec = 0) }
     }
 
-    @OptIn(UnstableApi::class)
     private fun loadAudioIntoPlayer(
         player: ExoPlayer,
         episode: EpisodeEntity,
@@ -365,6 +391,7 @@ class PlaybackController(
 
         val audioItem = MediaItem.Builder()
             .setMediaId(episode.videoId)
+            .setCustomCacheKey("yt_audio_${episode.videoId}")
             .setUri(audioUri)
             .setMediaMetadata(metadata)
             .build()
@@ -372,9 +399,12 @@ class PlaybackController(
         if (audioUri.scheme == "file") {
             player.setMediaItem(audioItem, seekPositionMs)
         } else {
-            val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
-                .setUserAgent(OkHttpDownloader.USER_AGENT)
-            val source = ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(audioItem)
+            val upstreamFactory = YouTubeChunkedDataSource.Factory(httpClient)
+            val cacheFactory = CacheDataSource.Factory()
+                .setCache(mediaCache)
+                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            val source = ProgressiveMediaSource.Factory(cacheFactory).createMediaSource(audioItem)
             player.setMediaSource(source, seekPositionMs)
         }
         player.setPlaybackSpeed(_state.value.speed)
@@ -407,13 +437,12 @@ class PlaybackController(
                         val jumpTarget = hit.endMs.coerceAtMost(dur.coerceAtLeast(1L))
                         player.seekTo(jumpTarget)
                         pos = jumpTarget
-                        nextToast = SkipToast(hit, ticksRemaining = 12) // ~6 seconds at 500ms tick
+                        nextToast = SkipToast(hit, ticksRemaining = 12)
                     }
                 }
 
                 var nextSleepMode = prevState.sleepMode
                 var nextSleepSec = prevState.sleepRemainingSec
-                // Decrement sleep timer every second (even ticks)
                 if (playing && (System.currentTimeMillis() / 500L) % 2L == 0L) {
                     when (prevState.sleepMode) {
                         SleepTimerMode.TIMED -> {
