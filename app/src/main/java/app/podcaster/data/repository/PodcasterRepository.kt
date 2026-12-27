@@ -1,0 +1,295 @@
+package app.podcaster.data.repository
+
+import app.podcaster.data.db.ChannelEntity
+import app.podcaster.data.db.EpisodeEntity
+import app.podcaster.data.db.PodcasterDatabase
+import app.podcaster.data.db.QueueEntity
+import app.podcaster.data.db.RecentSearchEntity
+import app.podcaster.data.db.SourceType
+import app.podcaster.data.youtube.ResolvedLink
+import app.podcaster.data.youtube.ResolvedStreams
+import app.podcaster.data.youtube.SearchFilter
+import app.podcaster.data.youtube.SearchResultItem
+import app.podcaster.data.youtube.YouTubeExtractor
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+class PodcasterRepository(
+    private val db: PodcasterDatabase,
+    private val extractor: YouTubeExtractor,
+) {
+    private val channelDao = db.channelDao()
+    private val episodeDao = db.episodeDao()
+    private val queueDao = db.queueDao()
+    private val recentSearchDao = db.recentSearchDao()
+
+    private val streamCacheMutex = Mutex()
+    private val streamCache = mutableMapOf<String, ResolvedStreams>()
+
+    fun observeChannels(): Flow<List<ChannelEntity>> = channelDao.observeAll()
+    fun observeChannel(channelId: String): Flow<ChannelEntity?> = channelDao.observeById(channelId)
+    fun observeFeedEpisodes(): Flow<List<EpisodeEntity>> = episodeDao.observeFeedEpisodes()
+    fun observeChannelEpisodes(channelId: String): Flow<List<EpisodeEntity>> = episodeDao.observeByChannel(channelId)
+    fun observeSavedEpisodes(): Flow<List<EpisodeEntity>> = episodeDao.observeSaved()
+    fun observeHistoryEpisodes(): Flow<List<EpisodeEntity>> = episodeDao.observeHistory()
+    fun observeContinueListening(): Flow<EpisodeEntity?> = episodeDao.observeContinueListening()
+    fun observeEpisode(videoId: String): Flow<EpisodeEntity?> = episodeDao.observeById(videoId)
+    fun observeQueue(): Flow<List<EpisodeEntity>> = queueDao.observeQueueEpisodes()
+    fun observeRecentSearches(): Flow<List<RecentSearchEntity>> = recentSearchDao.observeRecent()
+
+    suspend fun getEpisode(videoId: String): EpisodeEntity? = episodeDao.getById(videoId)
+    suspend fun getChannel(channelId: String): ChannelEntity? = channelDao.getById(channelId)
+
+    suspend fun searchYouTube(query: String, filter: SearchFilter): List<SearchResultItem> {
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) {
+            recentSearchDao.upsert(RecentSearchEntity(query = trimmed, isLink = looksLikeLink(trimmed)))
+        }
+        return extractor.search(trimmed, filter)
+    }
+
+    suspend fun resolveLink(input: String): ResolvedLink {
+        val trimmed = input.trim()
+        if (trimmed.isNotEmpty()) {
+            recentSearchDao.upsert(RecentSearchEntity(query = trimmed, isLink = true))
+        }
+        return extractor.resolveLink(trimmed)
+    }
+
+    suspend fun followSource(url: String, sourceType: SourceType): ChannelEntity {
+        val (channel, episodes) = when (sourceType) {
+            SourceType.CHANNEL -> extractor.fetchChannelWithEpisodes(url)
+            SourceType.PLAYLIST -> extractor.fetchPlaylistWithEpisodes(url)
+        }
+        val existing = channelDao.getById(channel.id)
+        val merged = if (existing != null) {
+            channel.copy(
+                pinned = existing.pinned,
+                followedAt = existing.followedAt,
+                lastSeenAt = existing.lastSeenAt,
+            )
+        } else {
+            channel
+        }
+        channelDao.upsert(merged)
+        upsertEpisodesPreservingState(episodes)
+        return merged
+    }
+
+    suspend fun unfollowSource(channelId: String) {
+        channelDao.deleteById(channelId)
+        episodeDao.deleteUnkeptForChannel(channelId)
+    }
+
+    suspend fun setChannelPinned(channelId: String, pinned: Boolean) {
+        channelDao.setPinned(channelId, pinned)
+    }
+
+    suspend fun markChannelSeen(channelId: String) {
+        channelDao.setLastSeen(channelId, System.currentTimeMillis())
+    }
+
+    suspend fun markAllChannelEpisodesPlayed(channelId: String) {
+        episodeDao.markAllPlayedForChannel(channelId)
+        channelDao.setLastSeen(channelId, System.currentTimeMillis())
+    }
+
+    suspend fun refreshChannel(channel: ChannelEntity): List<EpisodeEntity> {
+        val type = runCatching { SourceType.valueOf(channel.sourceType) }.getOrDefault(SourceType.CHANNEL)
+        val (fresh, episodes) = when (type) {
+            SourceType.CHANNEL -> extractor.fetchChannelWithEpisodes(channel.url)
+            SourceType.PLAYLIST -> extractor.fetchPlaylistWithEpisodes(channel.url)
+        }
+        channelDao.upsert(
+            fresh.copy(
+                id = channel.id,
+                pinned = channel.pinned,
+                followedAt = channel.followedAt,
+                lastSeenAt = channel.lastSeenAt,
+            )
+        )
+        val fixedEpisodes = episodes.map { it.copy(channelId = channel.id) }
+        upsertEpisodesPreservingState(fixedEpisodes)
+        return fixedEpisodes
+    }
+
+    suspend fun refreshAllChannels() {
+        val channels = channelDao.getAll()
+        for (channel in channels) {
+            runCatching { refreshChannel(channel) }
+        }
+    }
+
+    suspend fun fetchPreviewChannel(url: String, sourceType: SourceType): Pair<ChannelEntity, List<EpisodeEntity>> {
+        return when (sourceType) {
+            SourceType.CHANNEL -> extractor.fetchChannelWithEpisodes(url)
+            SourceType.PLAYLIST -> extractor.fetchPlaylistWithEpisodes(url)
+        }
+    }
+
+    suspend fun ensureEpisodeStored(episode: EpisodeEntity) {
+        val existing = episodeDao.getById(episode.videoId)
+        if (existing == null) {
+            episodeDao.upsert(episode)
+        } else {
+            episodeDao.updateMetadata(
+                videoId = episode.videoId,
+                title = episode.title,
+                thumbnailUrl = episode.thumbnailUrl,
+                durationSeconds = episode.durationSeconds,
+                publishedAtMs = episode.publishedAtMs,
+                channelTitle = episode.channelTitle,
+            )
+        }
+    }
+
+    suspend fun toggleSaved(episode: EpisodeEntity) {
+        ensureEpisodeStored(episode)
+        val current = episodeDao.getById(episode.videoId) ?: episode
+        episodeDao.setSaved(episode.videoId, !current.saved)
+    }
+
+    suspend fun setPlayed(episode: EpisodeEntity, played: Boolean) {
+        ensureEpisodeStored(episode)
+        episodeDao.setPlayed(episode.videoId, played)
+    }
+
+    suspend fun saveProgress(videoId: String, positionMs: Long, durationMs: Long) {
+        val finished = durationMs > 0L && positionMs >= durationMs - 15_000L
+        episodeDao.updateProgress(
+            videoId = videoId,
+            positionMs = if (finished) durationMs else positionMs.coerceAtLeast(0L),
+            lastPlayedAt = System.currentTimeMillis(),
+            played = finished,
+        )
+    }
+
+    suspend fun resolveStreamsCached(episode: EpisodeEntity): ResolvedStreams {
+        ensureEpisodeStored(episode)
+        val now = System.currentTimeMillis()
+        streamCacheMutex.withLock {
+            val cached = streamCache[episode.videoId]
+            if (cached != null && now - cached.resolvedAtMs < STREAM_CACHE_TTL_MS) {
+                return cached
+            }
+        }
+        val resolved = extractor.resolveStreams(episode.videoId)
+        if (resolved.chapters.isNotEmpty()) {
+            episodeDao.setChapters(
+                episode.videoId,
+                app.podcaster.data.db.EpisodeChapter.toJson(resolved.chapters),
+            )
+        }
+        if (resolved.durationSeconds > 0L && episode.durationSeconds <= 0L) {
+            episodeDao.updateMetadata(
+                videoId = episode.videoId,
+                title = resolved.title.ifBlank { episode.title },
+                thumbnailUrl = resolved.thumbnailUrl.ifBlank { episode.thumbnailUrl },
+                durationSeconds = resolved.durationSeconds,
+                publishedAtMs = episode.publishedAtMs,
+                channelTitle = resolved.channelTitle.ifBlank { episode.channelTitle },
+            )
+        }
+        streamCacheMutex.withLock {
+            streamCache[episode.videoId] = resolved
+        }
+        return resolved
+    }
+
+    // Queue management
+    suspend fun playNext(episode: EpisodeEntity) {
+        ensureEpisodeStored(episode)
+        val current = queueDao.getAll().filter { it.videoId != episode.videoId }
+        val updated = listOf(QueueEntity(episode.videoId, 0)) +
+            current.mapIndexed { i, q -> q.copy(sortOrder = i + 1) }
+        queueDao.clear()
+        queueDao.upsertAll(updated)
+    }
+
+    suspend fun addToQueue(episode: EpisodeEntity) {
+        ensureEpisodeStored(episode)
+        val current = queueDao.getAll()
+        if (current.any { it.videoId == episode.videoId }) return
+        val nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        queueDao.upsertAll(listOf(QueueEntity(episode.videoId, nextOrder)))
+    }
+
+    suspend fun addUnplayedChannelEpisodesToQueue(channelId: String) {
+        val unplayed = episodeDao.getByChannel(channelId).filter { !it.played }
+        val current = queueDao.getAll().toMutableList()
+        val existingIds = current.map { it.videoId }.toMutableSet()
+        var nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val additions = mutableListOf<QueueEntity>()
+        for (ep in unplayed) {
+            if (existingIds.add(ep.videoId)) {
+                additions.add(QueueEntity(ep.videoId, nextOrder++))
+            }
+        }
+        if (additions.isNotEmpty()) {
+            queueDao.upsertAll(additions)
+        }
+    }
+
+    suspend fun removeFromQueue(videoId: String) {
+        queueDao.remove(videoId)
+    }
+
+    suspend fun moveQueueItem(videoId: String, delta: Int) {
+        val list = queueDao.getAll().toMutableList()
+        val idx = list.indexOfFirst { it.videoId == videoId }
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, list.lastIndex)
+        if (target == idx) return
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        queueDao.clear()
+        queueDao.upsertAll(list.mapIndexed { i, q -> q.copy(sortOrder = i) })
+    }
+
+    suspend fun moveQueueItemToTop(videoId: String) {
+        val list = queueDao.getAll().toMutableList()
+        val idx = list.indexOfFirst { it.videoId == videoId }
+        if (idx <= 0) return
+        val item = list.removeAt(idx)
+        list.add(0, item)
+        queueDao.clear()
+        queueDao.upsertAll(list.mapIndexed { i, q -> q.copy(sortOrder = i) })
+    }
+
+    suspend fun clearQueue() {
+        queueDao.clear()
+    }
+
+    suspend fun popNextQueuedEpisode(): EpisodeEntity? {
+        val next = queueDao.getAll().firstOrNull() ?: return null
+        queueDao.remove(next.videoId)
+        return episodeDao.getById(next.videoId)
+    }
+
+    private suspend fun upsertEpisodesPreservingState(episodes: List<EpisodeEntity>) {
+        if (episodes.isEmpty()) return
+        episodeDao.insertIgnore(episodes)
+        for (ep in episodes) {
+            episodeDao.updateMetadata(
+                videoId = ep.videoId,
+                title = ep.title,
+                thumbnailUrl = ep.thumbnailUrl,
+                durationSeconds = ep.durationSeconds,
+                publishedAtMs = ep.publishedAtMs,
+                channelTitle = ep.channelTitle,
+            )
+        }
+    }
+
+    companion object {
+        private const val STREAM_CACHE_TTL_MS = 25 * 60 * 1000L
+
+        fun looksLikeLink(input: String): Boolean {
+            val k = input.trim().lowercase()
+            return k.startsWith("@") ||
+                k.contains("youtu.be") ||
+                k.contains("youtube.com")
+        }
+    }
+}

@@ -1,0 +1,1069 @@
+package app.podcaster.ui.screens
+
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Forward30
+import androidx.compose.material.icons.outlined.FormatListBulleted
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import app.podcaster.data.db.EpisodeChapter
+import app.podcaster.data.db.EpisodeEntity
+import app.podcaster.playback.PlaybackUiState
+import app.podcaster.playback.SleepTimerMode
+import app.podcaster.ui.Formatters
+import app.podcaster.ui.theme.PodcasterColors
+import coil.compose.AsyncImage
+
+private enum class PlayerSubPage {
+    NONE,
+    QUEUE,
+    CHAPTERS,
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun NowPlayingScreen(
+    playbackState: PlaybackUiState,
+    exoPlayer: ExoPlayer?,
+    queueEpisodes: List<EpisodeEntity>,
+    onClose: () -> Unit,
+    onOpenChannel: (EpisodeEntity) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onBack10: () -> Unit,
+    onForward30: () -> Unit,
+    onCycleSpeed: () -> Unit,
+    onSetVideoMode: (Boolean) -> Unit,
+    onToggleSave: (EpisodeEntity) -> Unit,
+    onEpisodeLongPress: (EpisodeEntity) -> Unit,
+    onQueueItemClick: (EpisodeEntity) -> Unit,
+    onQueueItemLongPress: (EpisodeEntity) -> Unit,
+    onMoveQueueItem: (String, Int) -> Unit,
+    onClearQueue: () -> Unit,
+    onSetSleepMinutes: (Int) -> Unit,
+    onAddSleepMinutes: (Int) -> Unit,
+    onSetSleepEndOfChapter: () -> Unit,
+    onSetSleepEndOfEpisode: () -> Unit,
+    onClearSleepTimer: () -> Unit,
+) {
+    val episode = playbackState.episode
+    var subPage by remember { mutableStateOf(PlayerSubPage.NONE) }
+    var sleepSheetOpen by remember { mutableStateOf(false) }
+    var fullscreenVideo by remember { mutableStateOf(false) }
+    var draggingPos by remember { mutableStateOf<Float?>(null) }
+
+    val context = LocalContext.current
+    DisposableEffect(fullscreenVideo) {
+        val activity = context as? Activity
+        if (fullscreenVideo) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    BackHandler {
+        when {
+            fullscreenVideo -> fullscreenVideo = false
+            subPage != PlayerSubPage.NONE -> subPage = PlayerSubPage.NONE
+            else -> onClose()
+        }
+    }
+
+    if (fullscreenVideo && playbackState.isVideoMode && exoPlayer != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = true
+                        player = exoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) view.player = exoPlayer
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            IconButton(
+                onClick = { fullscreenVideo = false },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(12.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(PodcasterColors.Scrim),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FullscreenExit,
+                    contentDescription = "Exit fullscreen",
+                    tint = Color.White,
+                )
+            }
+        }
+        return
+    }
+
+    val sleepLabel = when (playbackState.sleepMode) {
+        SleepTimerMode.TIMED -> Formatters.formatClock(playbackState.sleepRemainingSec.toLong())
+        SleepTimerMode.END_OF_CHAPTER -> "Chapter"
+        SleepTimerMode.END_OF_EPISODE -> "Episode"
+        SleepTimerMode.OFF -> "Off"
+    }
+    val sleepColor = if (playbackState.sleepMode != SleepTimerMode.OFF) {
+        PodcasterColors.Accent
+    } else {
+        PodcasterColors.TextPrimary
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PodcasterColors.Background),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            // Top bar: chevron-down + Audio/Video switch pill
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Close player",
+                        tint = PodcasterColors.TextPrimary,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+
+                if (playbackState.hasVideoStream) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(PodcasterColors.SurfaceVariant)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        val audioActive = !playbackState.isVideoMode
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (audioActive) PodcasterColors.TextPrimary else Color.Transparent)
+                                .clickable { onSetVideoMode(false) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "Audio",
+                                color = if (audioActive) PodcasterColors.Background else PodcasterColors.TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (!audioActive) PodcasterColors.TextPrimary else Color.Transparent)
+                                .clickable { onSetVideoMode(true) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "Video",
+                                color = if (!audioActive) PodcasterColors.Background else PodcasterColors.TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (episode == null) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("Nothing playing", color = PodcasterColors.TextSecondary)
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    // 16:9 Media stage (Artwork or Video Surface)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(PodcasterColors.Surface)
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = { onEpisodeLongPress(episode) },
+                            ),
+                    ) {
+                        if (playbackState.isVideoMode && exoPlayer != null) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        useController = false
+                                        player = exoPlayer
+                                    }
+                                },
+                                update = { view ->
+                                    if (view.player !== exoPlayer) view.player = exoPlayer
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            IconButton(
+                                onClick = { fullscreenVideo = true },
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(PodcasterColors.Scrim),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Fullscreen,
+                                    contentDescription = "Fullscreen video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        } else {
+                            AsyncImage(
+                                model = episode.thumbnailUrl,
+                                contentDescription = episode.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        if (playbackState.isLoading) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(PodcasterColors.Scrim),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(color = PodcasterColors.Accent)
+                            }
+                        }
+                    }
+
+                    // Title + Channel + Save toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = episode.title,
+                                color = PodcasterColors.TextPrimary,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 30.sp,
+                                letterSpacing = (-0.5).sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = episode.channelTitle,
+                                color = PodcasterColors.TextSecondary,
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onOpenChannel(episode) },
+                            )
+                        }
+                        IconButton(
+                            onClick = { onToggleSave(episode) },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (episode.saved) Icons.Outlined.CheckCircle else Icons.Outlined.AddCircleOutline,
+                                contentDescription = if (episode.saved) "Remove from saved" else "Save",
+                                tint = if (episode.saved) PodcasterColors.Accent else PodcasterColors.TextSecondary,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
+
+                    if (playbackState.errorMessage != null) {
+                        Text(
+                            text = playbackState.errorMessage,
+                            color = PodcasterColors.Accent,
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                        )
+                    }
+
+                    // Scrubber + elapsed / remaining
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val durMs = playbackState.durationMs.coerceAtLeast(1L)
+                        val sliderVal = draggingPos ?: playbackState.positionMs.toFloat().coerceIn(0f, durMs.toFloat())
+                        Slider(
+                            value = sliderVal,
+                            onValueChange = { draggingPos = it },
+                            onValueChangeFinished = {
+                                draggingPos?.let { onSeekTo(it.toLong()) }
+                                draggingPos = null
+                            },
+                            valueRange = 0f..durMs.toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = PodcasterColors.TextPrimary,
+                                activeTrackColor = PodcasterColors.Accent,
+                                inactiveTrackColor = PodcasterColors.TrackInactive,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val shownPosMs = sliderVal.toLong()
+                        val shownLeftMs = (durMs - shownPosMs).coerceAtLeast(0L)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = Formatters.formatClock(shownPosMs / 1000L),
+                                color = PodcasterColors.TextSecondary,
+                                fontSize = 13.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                            Text(
+                                text = "-${Formatters.formatClock(shownLeftMs / 1000L)}",
+                                color = PodcasterColors.TextSecondary,
+                                fontSize = 13.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                    }
+
+                    // 5-column Transport Controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(60.dp)
+                                .height(56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onCycleSpeed),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = Formatters.formatSpeed(playbackState.speed),
+                                color = PodcasterColors.TextPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+
+                        IconButton(onClick = onBack10, modifier = Modifier.size(56.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.Replay10,
+                                contentDescription = "Back 10 seconds",
+                                tint = PodcasterColors.TextPrimary,
+                                modifier = Modifier.size(36.dp),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(80.dp)
+                                .clip(CircleShape)
+                                .background(PodcasterColors.Accent)
+                                .clickable(onClick = onTogglePlayPause),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                                tint = PodcasterColors.OnAccent,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+
+                        IconButton(onClick = onForward30, modifier = Modifier.size(56.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.Forward30,
+                                contentDescription = "Forward 30 seconds",
+                                tint = PodcasterColors.TextPrimary,
+                                modifier = Modifier.size(36.dp),
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .width(64.dp)
+                                .height(56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { sleepSheetOpen = true },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Timer,
+                                contentDescription = "Sleep timer",
+                                tint = sleepColor,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Text(
+                                text = sleepLabel,
+                                color = sleepColor,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                // Bottom row: Chapters (left) & Up next (right)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    IconButton(onClick = { subPage = PlayerSubPage.CHAPTERS }, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.FormatListBulleted,
+                            contentDescription = "Chapters",
+                            tint = if (playbackState.chapters.isNotEmpty()) PodcasterColors.TextPrimary else PodcasterColors.TextSecondary,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    IconButton(onClick = { subPage = PlayerSubPage.QUEUE }, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.QueueMusic,
+                            contentDescription = "Up next",
+                            tint = PodcasterColors.TextPrimary,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Slide-up full-screen Up Next view
+        if (subPage == PlayerSubPage.QUEUE && episode != null) {
+            UpNextOverlay(
+                currentEpisode = episode,
+                playbackState = playbackState,
+                queueEpisodes = queueEpisodes,
+                onClose = { subPage = PlayerSubPage.NONE },
+                onClearQueue = onClearQueue,
+                onPlayQueued = {
+                    onQueueItemClick(it)
+                    subPage = PlayerSubPage.NONE
+                },
+                onQueueItemLongPress = onQueueItemLongPress,
+                onMoveQueueItem = onMoveQueueItem,
+                onBack10 = onBack10,
+                onTogglePlayPause = onTogglePlayPause,
+                onForward30 = onForward30,
+            )
+        }
+
+        // Slide-up full-screen Chapters view
+        if (subPage == PlayerSubPage.CHAPTERS && episode != null) {
+            ChaptersOverlay(
+                chapters = playbackState.chapters,
+                positionMs = playbackState.positionMs,
+                durationMs = playbackState.durationMs,
+                isPlaying = playbackState.isPlaying,
+                onClose = { subPage = PlayerSubPage.NONE },
+                onSeekToChapter = { sec ->
+                    onSeekTo(sec * 1000L)
+                    subPage = PlayerSubPage.NONE
+                },
+                onBack10 = onBack10,
+                onTogglePlayPause = onTogglePlayPause,
+                onForward30 = onForward30,
+            )
+        }
+    }
+
+    // Sleep timer bottom sheet matching design
+    if (sleepSheetOpen) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { sleepSheetOpen = false },
+            sheetState = sheetState,
+            containerColor = PodcasterColors.Surface,
+            scrimColor = PodcasterColors.Scrim,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            dragHandle = null,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Sleep timer", color = PodcasterColors.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text(sleepLabel, color = PodcasterColors.Accent, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                }
+
+                val minuteRows = listOf(listOf(5, 10, 15), listOf(30, 45, 60))
+                minuteRows.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        row.forEach { m ->
+                            SleepOptionButton(
+                                label = "$m min",
+                                selected = false,
+                                onClick = {
+                                    onSetSleepMinutes(m)
+                                    sleepSheetOpen = false
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SleepOptionButton(
+                        label = "End of chapter",
+                        selected = playbackState.sleepMode == SleepTimerMode.END_OF_CHAPTER,
+                        onClick = {
+                            onSetSleepEndOfChapter()
+                            sleepSheetOpen = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SleepOptionButton(
+                        label = "End of episode",
+                        selected = playbackState.sleepMode == SleepTimerMode.END_OF_EPISODE,
+                        onClick = {
+                            onSetSleepEndOfEpisode()
+                            sleepSheetOpen = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SleepOptionButton(
+                        label = "+5 min",
+                        selected = false,
+                        onClick = {
+                            onAddSleepMinutes(5)
+                            sleepSheetOpen = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SleepOptionButton(
+                        label = "Off",
+                        selected = playbackState.sleepMode == SleepTimerMode.OFF,
+                        onClick = {
+                            onClearSleepTimer()
+                            sleepSheetOpen = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepOptionButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) PodcasterColors.Accent else PodcasterColors.SheetButton)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) PodcasterColors.OnAccent else PodcasterColors.TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UpNextOverlay(
+    currentEpisode: EpisodeEntity,
+    playbackState: PlaybackUiState,
+    queueEpisodes: List<EpisodeEntity>,
+    onClose: () -> Unit,
+    onClearQueue: () -> Unit,
+    onPlayQueued: (EpisodeEntity) -> Unit,
+    onQueueItemLongPress: (EpisodeEntity) -> Unit,
+    onMoveQueueItem: (String, Int) -> Unit,
+    onBack10: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onForward30: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PodcasterColors.Background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        OverlayHeader(title = "Up next", onClose = onClose)
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "now_item") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(72.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    AsyncImage(
+                        model = currentEpisode.thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(PodcasterColors.Surface),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = currentEpisode.title,
+                            color = PodcasterColors.Accent,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val leftSec = (playbackState.remainingMs / 1000L).coerceAtLeast(0L)
+                        Text(
+                            text = "${currentEpisode.channelTitle} · ${Formatters.formatRemainingMinutes(leftSec)}",
+                            color = PodcasterColors.TextSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            item(key = "queue_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Next in queue",
+                        color = PodcasterColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (queueEpisodes.isNotEmpty()) {
+                        Text(
+                            text = "Clear",
+                            color = PodcasterColors.TextSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onClearQueue)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            if (queueEpisodes.isEmpty()) {
+                item(key = "empty_queue") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 40.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Queue is empty",
+                            color = PodcasterColors.TextSecondary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(queueEpisodes, key = { _, ep -> ep.videoId }) { index, ep ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(68.dp)
+                            .combinedClickable(
+                                onClick = { onPlayQueued(ep) },
+                                onLongClick = { onQueueItemLongPress(ep) },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AsyncImage(
+                            model = ep.thumbnailUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(96.dp)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(PodcasterColors.Surface),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = ep.title,
+                                color = PodcasterColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${ep.channelTitle} · ${Formatters.formatDurationShort(ep.durationSeconds)}",
+                                color = PodcasterColors.TextSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Column {
+                            if (index > 0) {
+                                IconButton(
+                                    onClick = { onMoveQueueItem(ep.videoId, -1) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                                        contentDescription = "Move up",
+                                        tint = PodcasterColors.TextSecondary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            if (index < queueEpisodes.lastIndex) {
+                                IconButton(
+                                    onClick = { onMoveQueueItem(ep.videoId, +1) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = "Move down",
+                                        tint = PodcasterColors.TextSecondary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        OverlayTransportBar(
+            isPlaying = playbackState.isPlaying,
+            onBack10 = onBack10,
+            onTogglePlayPause = onTogglePlayPause,
+            onForward30 = onForward30,
+        )
+    }
+}
+
+@Composable
+private fun ChaptersOverlay(
+    chapters: List<EpisodeChapter>,
+    positionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    onClose: () -> Unit,
+    onSeekToChapter: (Int) -> Unit,
+    onBack10: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onForward30: () -> Unit,
+) {
+    val activeIdx = chapters.indexOfLast { it.startTimeSeconds * 1000L <= positionMs }
+    val totalSec = (durationMs / 1000L).toInt().coerceAtLeast(0)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PodcasterColors.Background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        OverlayHeader(title = "Chapters", onClose = onClose)
+
+        if (chapters.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "No chapters in this episode",
+                    color = PodcasterColors.TextSecondary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                itemsIndexed(chapters) { index, ch ->
+                    val nextStart = chapters.getOrNull(index + 1)?.startTimeSeconds ?: totalSec
+                    val lenMin = ((nextStart - ch.startTimeSeconds).coerceAtLeast(60) / 60)
+                    val isCurrent = index == activeIdx
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSeekToChapter(ch.startTimeSeconds) }
+                            .padding(vertical = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = Formatters.formatClock(ch.startTimeSeconds.toLong()),
+                            color = PodcasterColors.TextSecondary,
+                            fontSize = 14.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            modifier = Modifier.width(62.dp),
+                        )
+                        Text(
+                            text = ch.title,
+                            color = if (isCurrent) PodcasterColors.Accent else PodcasterColors.TextPrimary,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (lenMin > 0) {
+                            Text(
+                                text = "$lenMin min",
+                                color = PodcasterColors.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = PodcasterColors.Divider)
+                }
+            }
+        }
+
+        OverlayTransportBar(
+            isPlaying = isPlaying,
+            onBack10 = onBack10,
+            onTogglePlayPause = onTogglePlayPause,
+            onForward30 = onForward30,
+        )
+    }
+}
+
+@Composable
+private fun OverlayHeader(title: String, onClose: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClose)
+            .padding(top = 8.dp, start = 16.dp, end = 16.dp, bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(36.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(PodcasterColors.Outline),
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Close $title",
+                    tint = PodcasterColors.TextPrimary,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Text(
+                    text = title,
+                    color = PodcasterColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(modifier = Modifier.width(44.dp))
+        }
+    }
+}
+
+@Composable
+private fun OverlayTransportBar(
+    isPlaying: Boolean,
+    onBack10: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onForward30: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = PodcasterColors.Divider)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(36.dp, Alignment.CenterHorizontally),
+        ) {
+            IconButton(onClick = onBack10, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Replay10,
+                    contentDescription = "Back 10 seconds",
+                    tint = PodcasterColors.TextPrimary,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(60.dp)
+                    .clip(CircleShape)
+                    .background(PodcasterColors.Accent)
+                    .clickable(onClick = onTogglePlayPause),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = PodcasterColors.OnAccent,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            IconButton(onClick = onForward30, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Forward30,
+                    contentDescription = "Forward 30 seconds",
+                    tint = PodcasterColors.TextPrimary,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
+        }
+    }
+}
