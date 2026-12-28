@@ -10,10 +10,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.podcaster.data.db.EpisodeChapter
@@ -39,7 +36,6 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 
 enum class SleepTimerMode {
     OFF,
@@ -90,8 +86,7 @@ class PlaybackController(
     private val downloadManager: EpisodeDownloadManager,
     private val sponsorBlock: SponsorBlockClient,
     private val settingsRepository: SettingsRepository,
-    private val httpClient: OkHttpClient,
-    private val mediaCache: SimpleCache,
+    private val preCacher: EpisodePreCacher,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -101,46 +96,98 @@ class PlaybackController(
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     private var rawSponsorSegments: List<SkipSegment> = emptyList()
+    private var latestQueue: List<EpisodeEntity> = emptyList()
     private var mediaController: MediaController? = null
     private var loadJob: Job? = null
     private var sponsorJob: Job? = null
+    private var activeEpisodeJob: Job? = null
     private var tickerJob: Job? = null
     private var lastPersistedMs: Long = 0L
     private var attachedPlayer: ExoPlayer? = null
+    private var pendingNetworkRecovery: Boolean = false
+
+    private val networkMonitor = NetworkRecoveryMonitor(context) {
+        scope.launch {
+            onNetworkRecovered()
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _state.update { it.copy(isPlaying = isPlaying) }
-            if (!isPlaying) {
+            _state.update {
+                it.copy(
+                    isPlaying = isPlaying,
+                    errorMessage = if (isPlaying) null else it.errorMessage,
+                )
+            }
+            if (isPlaying) {
+                pendingNetworkRecovery = false
+                maybeStartPreCache()
+            } else {
+                preCacher.cancel()
                 persistCurrentPosition()
             }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val loading = playbackState == Player.STATE_BUFFERING
-            _state.update { it.copy(isLoading = loading) }
-            if (playbackState == Player.STATE_ENDED) {
-                onEpisodeEnded()
+            _state.update { cur ->
+                cur.copy(
+                    isLoading = loading,
+                    errorMessage = if (playbackState == Player.STATE_READY) null else cur.errorMessage,
+                )
             }
+            when (playbackState) {
+                Player.STATE_READY -> {
+                    pendingNetworkRecovery = false
+                    maybeStartPreCache()
+                }
+
+                Player.STATE_ENDED -> {
+                    preCacher.cancel()
+                    onPlaylistEnded()
+                }
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem == null) return
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
+            handlePlayerTrackTransition(mediaItem.mediaId, reason)
         }
 
         override fun onPlayerError(error: PlaybackException) {
             Log.e("Podcaster", "ExoPlayer error", error)
+            preCacher.cancel()
+            val isNetwork = isNetworkPlaybackError(error)
+            pendingNetworkRecovery = isNetwork
+            val message = if (isNetwork) {
+                "Waiting for connection…"
+            } else {
+                error.cause?.message ?: error.localizedMessage ?: "Playback failed"
+            }
             _state.update {
                 it.copy(
                     isLoading = false,
                     isPlaying = false,
-                    errorMessage = error.localizedMessage ?: "Playback failed",
+                    errorMessage = message,
                 )
             }
         }
     }
 
     init {
+        networkMonitor.start()
         startTicker()
         scope.launch {
             settingsRepository.settings.collect { settings ->
                 applySponsorSettings(settings)
+            }
+        }
+        scope.launch {
+            repository.observeQueue().collect { queue ->
+                latestQueue = queue
+                syncQueueIntoPlayer()
             }
         }
         scope.launch {
@@ -154,9 +201,30 @@ class PlaybackController(
                             chapters = ep.parsedChapters(),
                         )
                     }
+                    observeActiveEpisode(ep.videoId)
                     fetchSponsorSegments(ep.videoId)
-                } else if (ep != null && _state.value.episode?.videoId == ep.videoId) {
-                    _state.update { it.copy(episode = ep) }
+                }
+            }
+        }
+    }
+
+    private fun observeActiveEpisode(videoId: String) {
+        activeEpisodeJob?.cancel()
+        activeEpisodeJob = scope.launch {
+            repository.observeEpisode(videoId).collect { ep ->
+                if (ep != null && _state.value.episode?.videoId == ep.videoId) {
+                    val parsedChapters = ep.parsedChapters()
+                    _state.update { cur ->
+                        cur.copy(
+                            episode = ep,
+                            chapters = if (parsedChapters.isNotEmpty()) parsedChapters else cur.chapters,
+                            durationMs = if (cur.durationMs <= 0L && ep.durationSeconds > 0L) {
+                                ep.durationSeconds * 1000L
+                            } else {
+                                cur.durationMs
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -179,6 +247,11 @@ class PlaybackController(
     }
 
     private suspend fun ensurePlayer(): ExoPlayer {
+        if (PlaybackService.activePlayer.value == null) {
+            mediaController?.release()
+            mediaController = null
+            attachedPlayer = null
+        }
         if (mediaController == null) {
             val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
             mediaController = MediaController.Builder(context, token).buildAsync().await()
@@ -192,9 +265,23 @@ class PlaybackController(
         return player
     }
 
+    private fun currentLivePlayer(): ExoPlayer? {
+        val live = PlaybackService.activePlayer.value ?: return null
+        val attached = attachedPlayer
+        return if (attached === live) attached else null
+    }
+
     fun playEpisode(episode: EpisodeEntity) {
         loadJob?.cancel()
-        val sameEpisode = _state.value.episode?.videoId == episode.videoId
+        preCacher.cancel()
+        pendingNetworkRecovery = false
+
+        val previousEpisode = _state.value.episode
+        if (previousEpisode != null && previousEpisode.videoId != episode.videoId) {
+            persistCurrentPosition()
+        }
+
+        val sameEpisode = previousEpisode?.videoId == episode.videoId
         if (!sameEpisode) {
             rawSponsorSegments = emptyList()
         }
@@ -205,13 +292,14 @@ class PlaybackController(
             emptyList()
         }
 
-        // Update state with the new episode BEFORE fetching SponsorBlock segments so
-        // fast cache hits don't get overwritten or dropped by a stale episode check.
+        val initialStartPosMs = if (episode.played) 0L else episode.positionMs
+
+        // Update state immediately BEFORE async DB/player work so fast cache hits don't get overwritten.
         _state.update {
             it.copy(
                 episode = episode,
                 isLoading = true,
-                positionMs = episode.positionMs,
+                positionMs = initialStartPosMs,
                 durationMs = episode.durationSeconds * 1000L,
                 speed = defaultSpeed,
                 chapters = episode.parsedChapters(),
@@ -221,58 +309,52 @@ class PlaybackController(
                 errorMessage = null,
             )
         }
+        observeActiveEpisode(episode.videoId)
         fetchSponsorSegments(episode.videoId)
 
         loadJob = scope.launch {
             try {
-                val latestEpisode = withContext(Dispatchers.IO) {
+                val (latestEpisode, playlistItems) = withContext(Dispatchers.IO) {
                     repository.ensureEpisodeStored(episode)
-                    repository.getEpisode(episode.videoId) ?: episode
-                }
-                val localFile = downloadManager.getLocalAudioFile(latestEpisode.videoId)
-                val (audioUri, resolvedDurationSec, resolvedChapters) = if (localFile != null) {
-                    Triple(Uri.fromFile(localFile), latestEpisode.durationSeconds, latestEpisode.parsedChapters())
-                } else {
-                    val streams = repository.resolveStreamsCached(latestEpisode)
-                    Triple(
-                        Uri.parse(streams.audioUrl),
-                        streams.durationSeconds.takeIf { it > 0L } ?: latestEpisode.durationSeconds,
-                        streams.chapters.ifEmpty { latestEpisode.parsedChapters() },
-                    )
+                    val stored = repository.getEpisode(episode.videoId) ?: episode
+                    val queue = if (_state.value.sleepMode == SleepTimerMode.END_OF_EPISODE) {
+                        emptyList()
+                    } else {
+                        repository.getQueueEpisodes().filter { it.videoId != stored.videoId }
+                    }
+                    val items = (listOf(stored) + queue).map { buildMediaItem(it) }
+                    stored to items
                 }
 
                 val player = ensurePlayer()
                 val startPosMs = if (latestEpisode.played) 0L else latestEpisode.positionMs
 
-                loadAudioIntoPlayer(
-                    player = player,
-                    episode = latestEpisode,
-                    audioUri = audioUri,
-                    seekPositionMs = startPosMs,
-                    playWhenReady = true,
-                )
+                player.setMediaItems(playlistItems, /* startIndex = */ 0, /* startPositionMs = */ startPosMs)
+                player.setPlaybackSpeed(_state.value.speed)
+                player.playWhenReady = true
+                player.prepare()
 
-                val durationMs = resolvedDurationSec * 1000L
+                val durationMs = latestEpisode.durationSeconds * 1000L
                 _state.update {
                     it.copy(
-                        episode = latestEpisode.copy(durationSeconds = resolvedDurationSec),
-                        isLoading = false,
+                        episode = latestEpisode,
                         positionMs = startPosMs,
                         durationMs = durationMs,
-                        chapters = resolvedChapters,
+                        chapters = latestEpisode.parsedChapters().ifEmpty { it.chapters },
                         errorMessage = null,
                     )
                 }
+                lastPersistedMs = startPosMs
                 withContext(Dispatchers.IO) {
                     repository.saveProgress(latestEpisode.videoId, startPosMs, durationMs)
                 }
             } catch (e: Exception) {
-                Log.e("Podcaster", "Failed to play ${episode.videoId}", e)
+                Log.e("Podcaster", "Failed to start playback for ${episode.videoId}", e)
                 _state.update {
                     it.copy(
                         isLoading = false,
                         isPlaying = false,
-                        errorMessage = e.message ?: "Unable to load YouTube stream",
+                        errorMessage = e.message ?: "Unable to start playback",
                     )
                 }
             }
@@ -281,15 +363,26 @@ class PlaybackController(
 
     fun togglePlayPause() {
         val current = _state.value
-        val player = attachedPlayer
+        val player = currentLivePlayer()
         if (player == null || player.mediaItemCount == 0) {
             current.episode?.let { playEpisode(it) }
             return
         }
-        if (player.isPlaying) {
-            player.pause()
-        } else {
-            player.play()
+        when {
+            player.playerError != null || player.playbackState == Player.STATE_IDLE -> {
+                pendingNetworkRecovery = false
+                _state.update { it.copy(errorMessage = null, isLoading = true) }
+                player.prepare()
+                player.play()
+            }
+
+            player.playbackState == Player.STATE_ENDED -> {
+                player.seekTo(0L)
+                player.play()
+            }
+
+            player.isPlaying -> player.pause()
+            else -> player.play()
         }
     }
 
@@ -358,15 +451,18 @@ class PlaybackController(
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
+        val wasEndOfEpisode = _state.value.sleepMode == SleepTimerMode.END_OF_EPISODE
         _state.update {
             it.copy(
                 sleepMode = SleepTimerMode.TIMED,
                 sleepRemainingSec = minutes * 60,
             )
         }
+        if (wasEndOfEpisode) syncQueueIntoPlayer()
     }
 
     fun addSleepTimerMinutes(extraMinutes: Int) {
+        val wasEndOfEpisode = _state.value.sleepMode == SleepTimerMode.END_OF_EPISODE
         _state.update {
             val next = (it.sleepRemainingSec.coerceAtLeast(0) + extraMinutes * 60)
             it.copy(
@@ -374,54 +470,174 @@ class PlaybackController(
                 sleepRemainingSec = next,
             )
         }
+        if (wasEndOfEpisode) syncQueueIntoPlayer()
     }
 
     fun setSleepTimerEndOfChapter() {
+        val wasEndOfEpisode = _state.value.sleepMode == SleepTimerMode.END_OF_EPISODE
         _state.update { it.copy(sleepMode = SleepTimerMode.END_OF_CHAPTER, sleepRemainingSec = 0) }
+        if (wasEndOfEpisode) syncQueueIntoPlayer()
     }
 
     fun setSleepTimerEndOfEpisode() {
         _state.update { it.copy(sleepMode = SleepTimerMode.END_OF_EPISODE, sleepRemainingSec = 0) }
+        syncQueueIntoPlayer()
     }
 
     fun clearSleepTimer() {
+        val wasEndOfEpisode = _state.value.sleepMode == SleepTimerMode.END_OF_EPISODE
         _state.update { it.copy(sleepMode = SleepTimerMode.OFF, sleepRemainingSec = 0) }
+        if (wasEndOfEpisode) syncQueueIntoPlayer()
     }
 
-    private fun loadAudioIntoPlayer(
-        player: ExoPlayer,
-        episode: EpisodeEntity,
-        audioUri: Uri,
-        seekPositionMs: Long,
-        playWhenReady: Boolean,
-    ) {
+    private fun buildMediaItem(episode: EpisodeEntity): MediaItem {
+        val localFile = downloadManager.getLocalAudioFile(episode.videoId)
+        val uri = if (localFile != null) {
+            Uri.fromFile(localFile)
+        } else {
+            YouTubeStreamUris.buildUri(episode.videoId)
+        }
         val metadata = MediaMetadata.Builder()
             .setTitle(episode.title)
             .setArtist(episode.channelTitle)
             .setArtworkUri(episode.thumbnailUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
             .build()
 
-        val audioItem = MediaItem.Builder()
+        return MediaItem.Builder()
             .setMediaId(episode.videoId)
-            .setCustomCacheKey("yt_audio_${episode.videoId}")
-            .setUri(audioUri)
+            .setCustomCacheKey(YouTubeStreamUris.cacheKey(episode.videoId))
+            .setUri(uri)
             .setMediaMetadata(metadata)
             .build()
+    }
 
-        if (audioUri.scheme == "file") {
-            player.setMediaItem(audioItem, seekPositionMs)
+    /**
+     * Keeps ExoPlayer's native playlist after the current track aligned with the Room queue,
+     * preserving any unchanged prefix so already pre-buffered upcoming episodes aren't evicted.
+     */
+    private fun syncQueueIntoPlayer() {
+        val player = attachedPlayer ?: return
+        if (player.mediaItemCount == 0) return
+        val currentIdx = player.currentMediaItemIndex
+        if (currentIdx !in 0 until player.mediaItemCount) return
+        val currentId = player.getMediaItemAt(currentIdx).mediaId
+
+        val desiredQueue = if (_state.value.sleepMode == SleepTimerMode.END_OF_EPISODE) {
+            emptyList()
         } else {
-            val upstreamFactory = YouTubeChunkedDataSource.Factory(httpClient)
-            val cacheFactory = CacheDataSource.Factory()
-                .setCache(mediaCache)
-                .setUpstreamDataSourceFactory(upstreamFactory)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-            val source = ProgressiveMediaSource.Factory(cacheFactory).createMediaSource(audioItem)
-            player.setMediaSource(source, seekPositionMs)
+            latestQueue.filter { it.videoId != currentId }
         }
-        player.setPlaybackSpeed(_state.value.speed)
-        player.playWhenReady = playWhenReady
+        val desiredIds = desiredQueue.map { it.videoId }
+
+        val existingUpcomingCount = (player.mediaItemCount - 1 - currentIdx).coerceAtLeast(0)
+        val existingIds = (0 until existingUpcomingCount).map { offset ->
+            player.getMediaItemAt(currentIdx + 1 + offset).mediaId
+        }
+        if (existingIds == desiredIds) return
+
+        var commonPrefix = 0
+        while (commonPrefix < existingIds.size &&
+            commonPrefix < desiredIds.size &&
+            existingIds[commonPrefix] == desiredIds[commonPrefix]
+        ) {
+            commonPrefix++
+        }
+
+        val removeFrom = currentIdx + 1 + commonPrefix
+        if (removeFrom < player.mediaItemCount) {
+            player.removeMediaItems(removeFrom, player.mediaItemCount)
+        }
+        if (commonPrefix < desiredQueue.size) {
+            val toAdd = desiredQueue.subList(commonPrefix, desiredQueue.size).map { buildMediaItem(it) }
+            player.addMediaItems(toAdd)
+        }
+    }
+
+    private fun handlePlayerTrackTransition(newVideoId: String, reason: Int) {
+        val player = attachedPlayer ?: return
+        val prevState = _state.value
+        val prevEpisode = prevState.episode
+
+        if (prevEpisode != null && prevEpisode.videoId != newVideoId) {
+            scope.launch(Dispatchers.IO) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    repository.saveProgress(prevEpisode.videoId, prevState.durationMs, prevState.durationMs)
+                } else {
+                    repository.saveProgress(prevEpisode.videoId, prevState.positionMs, prevState.durationMs)
+                }
+            }
+        }
+
+        // Prune finished tracks before the now-active track so the player playlist stays lean.
+        val currentIdx = player.currentMediaItemIndex
+        if (currentIdx > 0) {
+            player.removeMediaItems(0, currentIdx)
+        }
+
+        preCacher.cancel()
+        pendingNetworkRecovery = false
+        rawSponsorSegments = emptyList()
+
+        scope.launch {
+            val nextEpisode = withContext(Dispatchers.IO) {
+                repository.removeFromQueue(newVideoId)
+                repository.getEpisode(newVideoId)
+            } ?: return@launch
+
+            val resumePosMs = if (!nextEpisode.played && nextEpisode.positionMs > 5_000L) {
+                nextEpisode.positionMs
+            } else {
+                0L
+            }
+            if (resumePosMs > 0L && player.currentMediaItem?.mediaId == newVideoId) {
+                player.seekTo(resumePosMs)
+            }
+
+            val durMs = player.duration.takeIf { it > 0L } ?: (nextEpisode.durationSeconds * 1000L)
+            _state.update {
+                it.copy(
+                    episode = nextEpisode,
+                    positionMs = resumePosMs,
+                    durationMs = durMs,
+                    chapters = nextEpisode.parsedChapters(),
+                    skipSegments = emptyList(),
+                    keptSegmentIds = emptySet(),
+                    skipToast = null,
+                    errorMessage = null,
+                )
+            }
+            lastPersistedMs = resumePosMs
+            observeActiveEpisode(newVideoId)
+            fetchSponsorSegments(newVideoId)
+            maybeStartPreCache()
+            withContext(Dispatchers.IO) {
+                repository.saveProgress(newVideoId, resumePosMs, durMs)
+            }
+        }
+    }
+
+    private fun onNetworkRecovered() {
+        if (!pendingNetworkRecovery) return
+        val player = attachedPlayer ?: return
+        if (player.mediaItemCount == 0) {
+            pendingNetworkRecovery = false
+            return
+        }
+        Log.i("Podcaster", "Validated network restored; resuming playback")
+        pendingNetworkRecovery = false
+        _state.update { it.copy(errorMessage = null, isLoading = true) }
         player.prepare()
+        player.play()
+    }
+
+    private fun maybeStartPreCache() {
+        val player = attachedPlayer ?: return
+        val ep = _state.value.episode ?: return
+        if (!player.isPlaying || player.playbackState != Player.STATE_READY) return
+        if (downloadManager.isDownloaded(ep.videoId)) return
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+        preCacher.start(ep.videoId, pos, dur)
     }
 
     private fun startTicker() {
@@ -508,7 +724,7 @@ class PlaybackController(
         }
     }
 
-    private fun onEpisodeEnded() {
+    private fun onPlaylistEnded() {
         val cur = _state.value
         val ep = cur.episode
         if (ep != null) {
@@ -518,14 +734,14 @@ class PlaybackController(
         }
         if (cur.sleepMode == SleepTimerMode.END_OF_EPISODE) {
             clearSleepTimer()
-            return
         }
-        scope.launch {
-            val next = withContext(Dispatchers.IO) { repository.popNextQueuedEpisode() }
-            if (next != null) {
-                playEpisode(next)
-            }
-        }
+    }
+
+    private fun isNetworkPlaybackError(error: PlaybackException): Boolean {
+        if (PodcasterLoadErrorHandlingPolicy.isNetworkError(error)) return true
+        return error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
     }
 
     companion object {

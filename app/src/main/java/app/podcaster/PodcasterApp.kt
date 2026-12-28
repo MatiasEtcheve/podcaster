@@ -14,7 +14,10 @@ import app.podcaster.data.sync.FeedRefreshWorker
 import app.podcaster.data.youtube.NewPipeYouTubeExtractor
 import app.podcaster.data.youtube.OkHttpDownloader
 import app.podcaster.data.youtube.SponsorBlockClient
+import app.podcaster.playback.EpisodePreCacher
 import app.podcaster.playback.PlaybackController
+import app.podcaster.playback.PodcasterMediaFactories
+import app.podcaster.playback.RepositoryStreamUrlResolver
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.NewPipe
 import java.io.File
@@ -31,7 +34,7 @@ class AppContainer(app: Application) {
     val mediaCacheDir: File = File(app.cacheDir, "media_cache").apply { mkdirs() }
     val mediaCache: SimpleCache = SimpleCache(
         mediaCacheDir,
-        LeastRecentlyUsedCacheEvictor(100L * 1024L * 1024L), // 100 MiB LRU audio cache
+        LeastRecentlyUsedCacheEvictor(150L * 1024L * 1024L), // 150 MiB LRU audio cache
         StandaloneDatabaseProvider(app),
     )
 
@@ -42,10 +45,21 @@ class AppContainer(app: Application) {
     val repository: PodcasterRepository = PodcasterRepository(database, extractor)
     val downloadManager: EpisodeDownloadManager =
         EpisodeDownloadManager(app, repository, settings, httpClient, mediaCacheDir)
+
+    val streamCacheDataSourceFactory = PodcasterMediaFactories.createStreamCacheDataSourceFactory(
+        mediaCache = mediaCache,
+        httpClient = httpClient,
+        resolver = RepositoryStreamUrlResolver(repository),
+    )
+    val playbackDataSourceFactory =
+        PodcasterMediaFactories.createPlaybackDataSourceFactory(streamCacheDataSourceFactory)
+    val episodePreCacher = EpisodePreCacher(mediaCache, streamCacheDataSourceFactory)
+
     val playback: PlaybackController =
-        PlaybackController(app, repository, downloadManager, sponsorBlock, settings, httpClient, mediaCache)
+        PlaybackController(app, repository, downloadManager, sponsorBlock, settings, episodePreCacher)
 
     fun clearMediaCache() {
+        episodePreCacher.cancel()
         for (key in mediaCache.keys.toList()) {
             runCatching { mediaCache.removeResource(key) }
         }

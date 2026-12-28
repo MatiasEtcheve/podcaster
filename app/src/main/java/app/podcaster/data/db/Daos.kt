@@ -125,6 +125,15 @@ interface QueueDao {
     )
     fun observeQueueEpisodes(): Flow<List<EpisodeEntity>>
 
+    @Query(
+        """
+        SELECT e.* FROM episodes e
+        INNER JOIN queue q ON e.videoId = q.videoId
+        ORDER BY q.sortOrder ASC
+        """
+    )
+    suspend fun getQueueEpisodes(): List<EpisodeEntity>
+
     @Query("SELECT * FROM queue ORDER BY sortOrder ASC")
     suspend fun getAll(): List<QueueEntity>
 

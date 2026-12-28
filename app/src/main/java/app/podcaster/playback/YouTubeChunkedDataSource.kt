@@ -156,7 +156,7 @@ class YouTubeChunkedDataSource(
         if (!response.isSuccessful) {
             val code = response.code
             response.close()
-            throw IOException("HTTP $code for range $currentPosition-$endByte")
+            throw YouTubeHttpStatusException(code, "HTTP $code for range $currentPosition-$endByte")
         }
 
         parseContentRangeTotal(response.header("Content-Range"))?.let { total ->

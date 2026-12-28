@@ -41,7 +41,7 @@ data class EpisodeEntity(
     val fetchedAt: Long = System.currentTimeMillis(),
 ) {
     val isInProgress: Boolean
-        get() = !played && positionMs > 5_000L && (durationSeconds <= 0L || positionMs < durationSeconds * 1000L - 15_000L)
+        get() = !played && positionMs > 5_000L && !isFinishedPosition(positionMs, durationSeconds * 1000L)
 
     val progressFraction: Float
         get() {
@@ -53,6 +53,13 @@ data class EpisodeEntity(
         get() = (durationSeconds - positionMs / 1000L).coerceAtLeast(0L)
 
     fun parsedChapters(): List<EpisodeChapter> = EpisodeChapter.fromJson(chaptersJson)
+
+    companion object {
+        const val FINISHED_THRESHOLD_PERCENT = 95L
+
+        fun isFinishedPosition(positionMs: Long, durationMs: Long): Boolean =
+            durationMs > 0L && positionMs.coerceAtLeast(0L) * 100L >= durationMs * FINISHED_THRESHOLD_PERCENT
+    }
 }
 
 data class EpisodeChapter(

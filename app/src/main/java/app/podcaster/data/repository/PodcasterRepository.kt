@@ -205,7 +205,7 @@ class PodcasterRepository(
     }
 
     suspend fun saveProgress(videoId: String, positionMs: Long, durationMs: Long) {
-        val finished = durationMs > 0L && positionMs >= durationMs - 15_000L
+        val finished = EpisodeEntity.isFinishedPosition(positionMs, durationMs)
         episodeDao.updateProgress(
             videoId = videoId,
             positionMs = if (finished) durationMs else positionMs.coerceAtLeast(0L),
@@ -216,35 +216,50 @@ class PodcasterRepository(
 
     suspend fun resolveStreamsCached(episode: EpisodeEntity): ResolvedStreams {
         ensureEpisodeStored(episode)
+        return resolveStreamsCachedById(episode.videoId)
+    }
+
+    suspend fun resolveStreamsCachedById(videoId: String): ResolvedStreams {
         val now = System.currentTimeMillis()
         streamCacheMutex.withLock {
-            val cached = streamCache[episode.videoId]
+            val cached = streamCache[videoId]
             if (cached != null && now - cached.resolvedAtMs < STREAM_CACHE_TTL_MS) {
                 return cached
             }
         }
-        val resolved = extractor.resolveStreams(episode.videoId)
-        if (resolved.chapters.isNotEmpty()) {
-            episodeDao.setChapters(
-                episode.videoId,
-                app.podcaster.data.db.EpisodeChapter.toJson(resolved.chapters),
-            )
-        }
-        if (resolved.durationSeconds > 0L && episode.durationSeconds <= 0L) {
-            episodeDao.updateMetadata(
-                videoId = episode.videoId,
-                title = resolved.title.ifBlank { episode.title },
-                thumbnailUrl = resolved.thumbnailUrl.ifBlank { episode.thumbnailUrl },
-                durationSeconds = resolved.durationSeconds,
-                publishedAtMs = episode.publishedAtMs,
-                channelTitle = resolved.channelTitle.ifBlank { episode.channelTitle },
-            )
+        val resolved = extractor.resolveStreams(videoId)
+        val stored = episodeDao.getById(videoId)
+        if (stored != null) {
+            if (resolved.chapters.isNotEmpty()) {
+                episodeDao.setChapters(
+                    videoId,
+                    app.podcaster.data.db.EpisodeChapter.toJson(resolved.chapters),
+                )
+            }
+            if (resolved.durationSeconds > 0L && stored.durationSeconds <= 0L) {
+                episodeDao.updateMetadata(
+                    videoId = videoId,
+                    title = resolved.title.ifBlank { stored.title },
+                    thumbnailUrl = resolved.thumbnailUrl.ifBlank { stored.thumbnailUrl },
+                    durationSeconds = resolved.durationSeconds,
+                    publishedAtMs = stored.publishedAtMs,
+                    channelTitle = resolved.channelTitle.ifBlank { stored.channelTitle },
+                )
+            }
         }
         streamCacheMutex.withLock {
-            streamCache[episode.videoId] = resolved
+            streamCache[videoId] = resolved
         }
         return resolved
     }
+
+    suspend fun invalidateStreamCache(videoId: String) {
+        streamCacheMutex.withLock {
+            streamCache.remove(videoId)
+        }
+    }
+
+    suspend fun getQueueEpisodes(): List<EpisodeEntity> = queueDao.getQueueEpisodes()
 
     // Queue management
     suspend fun playNext(episode: EpisodeEntity) {

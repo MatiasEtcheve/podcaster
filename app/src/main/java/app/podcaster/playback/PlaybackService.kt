@@ -6,7 +6,6 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -28,11 +27,8 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val app = application as PodcasterApp
 
-        val upstreamFactory = YouTubeChunkedDataSource.Factory(app.container.httpClient)
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(app.container.mediaCache)
-            .setUpstreamDataSourceFactory(upstreamFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val mediaSourceFactory = DefaultMediaSourceFactory(app.container.playbackDataSourceFactory)
+            .setLoadErrorHandlingPolicy(PodcasterLoadErrorHandlingPolicy())
 
         // Buffer up to 2 minutes ahead in RAM (~2 MB for 128kbps audio) so +30s and
         // SponsorBlock skips are instant, while keeping initial start & rebuffer fast.
@@ -53,7 +49,7 @@ class PlaybackService : MediaSessionService() {
 
         val settings = app.container.settings.settings.value
         val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
