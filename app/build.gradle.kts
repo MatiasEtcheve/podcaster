@@ -132,8 +132,8 @@ dependencies {
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
 
-    // YouTube extraction (NewPipeExtractor) + HTTP + Images
-    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.2")
+    // YouTube extraction + HTTP + Images
+    implementation("com.github.sealedtx:java-youtube-downloader:4.0.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")

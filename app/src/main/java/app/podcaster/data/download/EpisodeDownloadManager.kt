@@ -7,7 +7,6 @@ import android.util.Log
 import app.podcaster.data.db.EpisodeEntity
 import app.podcaster.data.repository.PodcasterRepository
 import app.podcaster.data.settings.SettingsRepository
-import app.podcaster.data.youtube.OkHttpDownloader
 import app.podcaster.playback.YouTubeChunkedDataSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -126,7 +125,7 @@ class EpisodeDownloadManager(
                 val finalFile = audioFileFor(videoId)
                 try {
                     val streams = repository.resolveStreamsCached(episode)
-                    downloadChunkedToFile(streams.audioUrl, partFile) { frac ->
+                    downloadChunkedToFile(streams.audioUrl, streams.userAgent, partFile) { frac ->
                         _progress.update { it + (videoId to frac.coerceIn(0.02f, 0.99f)) }
                     }
                     if (finalFile.exists()) finalFile.delete()
@@ -162,6 +161,7 @@ class EpisodeDownloadManager(
      */
     private fun downloadChunkedToFile(
         url: String,
+        userAgent: String,
         target: File,
         onProgress: (Float) -> Unit,
     ) {
@@ -175,7 +175,7 @@ class EpisodeDownloadManager(
             while (totalBytes < 0L || offset < totalBytes) {
                 val endByte = YouTubeChunkedDataSource.computeChunkEnd(offset, chunkSize, totalBytes)
                 val reqBuilder = Request.Builder()
-                    .header("User-Agent", OkHttpDownloader.USER_AGENT)
+                    .header("User-Agent", userAgent)
                 if (isGoogleVideo && totalBytes > 0L) {
                     reqBuilder.url(YouTubeChunkedDataSource.appendRangeQueryParam(url, offset, endByte))
                 } else {

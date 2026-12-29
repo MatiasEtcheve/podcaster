@@ -20,7 +20,7 @@ class YouTubeStreamDataSourceTest {
         val uriStr = YouTubeStreamUris.buildUriString("dQw4w9WgXcQ")
         assertEquals("podcaster://youtube/dQw4w9WgXcQ", uriStr)
         assertEquals("dQw4w9WgXcQ", YouTubeStreamUris.extractVideoIdFromString(uriStr))
-        assertEquals("yt_audio_dQw4w9WgXcQ", YouTubeStreamUris.cacheKey("dQw4w9WgXcQ"))
+        assertEquals("yt_audio_v2_dQw4w9WgXcQ", YouTubeStreamUris.cacheKey("dQw4w9WgXcQ"))
         assertNull(YouTubeStreamUris.extractVideoIdFromString("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
         assertNull(YouTubeStreamUris.extractVideoIdFromString("file:///data/app/audio.m4a"))
     }

@@ -7,7 +7,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import app.podcaster.data.youtube.OkHttpDownloader
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -137,7 +136,7 @@ class YouTubeChunkedDataSource(
 
         val useRangeQuery = url.contains("googlevideo.com", ignoreCase = true) && knownTotalLength > 0L
         val requestBuilder = Request.Builder()
-            .header("User-Agent", OkHttpDownloader.USER_AGENT)
+        currentDataSpec?.httpRequestHeaders?.get("User-Agent")?.let { requestBuilder.header("User-Agent", it) }
         if (useRangeQuery) {
             requestBuilder.url(appendRangeQueryParam(url, currentPosition, endByte))
         } else {

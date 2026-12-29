@@ -11,15 +11,13 @@ import app.podcaster.data.download.EpisodeDownloadManager
 import app.podcaster.data.repository.PodcasterRepository
 import app.podcaster.data.settings.SettingsRepository
 import app.podcaster.data.sync.FeedRefreshWorker
-import app.podcaster.data.youtube.NewPipeYouTubeExtractor
-import app.podcaster.data.youtube.OkHttpDownloader
+import app.podcaster.data.youtube.JavaYouTubeExtractor
 import app.podcaster.data.youtube.SponsorBlockClient
 import app.podcaster.playback.EpisodePreCacher
 import app.podcaster.playback.PlaybackController
 import app.podcaster.playback.PodcasterMediaFactories
 import app.podcaster.playback.RepositoryStreamUrlResolver
 import okhttp3.OkHttpClient
-import org.schabi.newpipe.extractor.NewPipe
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -40,7 +38,7 @@ class AppContainer(app: Application) {
 
     val settings: SettingsRepository = SettingsRepository(app)
     val database: PodcasterDatabase = PodcasterDatabase.build(app)
-    val extractor: NewPipeYouTubeExtractor = NewPipeYouTubeExtractor(httpClient)
+    val extractor: JavaYouTubeExtractor = JavaYouTubeExtractor(httpClient)
     val sponsorBlock: SponsorBlockClient = SponsorBlockClient(httpClient)
     val repository: PodcasterRepository = PodcasterRepository(database, extractor)
     val downloadManager: EpisodeDownloadManager =
@@ -73,7 +71,6 @@ class PodcasterApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        NewPipe.init(OkHttpDownloader(container.httpClient))
         if (container.settings.settings.value.backgroundRefreshEnabled) {
             FeedRefreshWorker.schedule(this)
         } else {

@@ -12,14 +12,14 @@ class YouTubeExtractorTest {
     fun extractsVideoIdsFromStandardUrls() {
         assertEquals(
             "dQw4w9WgXcQ",
-            NewPipeYouTubeExtractor.extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            JavaYouTubeExtractor.extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
         )
         assertEquals(
             "dQw4w9WgXcQ",
-            NewPipeYouTubeExtractor.extractVideoId("https://youtu.be/dQw4w9WgXcQ?t=42"),
+            JavaYouTubeExtractor.extractVideoId("https://youtu.be/dQw4w9WgXcQ?t=42"),
         )
         assertNull(
-            NewPipeYouTubeExtractor.extractVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"),
+            JavaYouTubeExtractor.extractVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"),
         )
     }
 
@@ -27,13 +27,13 @@ class YouTubeExtractorTest {
     fun extractsPlaylistIdAndChannelHandle() {
         assertEquals(
             "PLaE_mZALZ0V3lAEAvIfZC-aKf2ATIY3uy",
-            NewPipeYouTubeExtractor.extractPlaylistId(
+            JavaYouTubeExtractor.extractPlaylistId(
                 "https://www.youtube.com/playlist?list=PLaE_mZALZ0V3lAEAvIfZC-aKf2ATIY3uy"
             ),
         )
         assertEquals(
             "@longwave",
-            NewPipeYouTubeExtractor.extractHandleOrFallback("https://www.youtube.com/@longwave", "Long Wave"),
+            JavaYouTubeExtractor.extractHandleOrFallback("https://www.youtube.com/@longwave", "Long Wave"),
         )
     }
 

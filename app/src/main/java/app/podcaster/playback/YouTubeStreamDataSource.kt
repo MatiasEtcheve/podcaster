@@ -16,6 +16,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import app.podcaster.data.repository.PodcasterRepository
+import app.podcaster.data.youtube.ResolvedStreams
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import java.io.FileNotFoundException
@@ -27,7 +28,9 @@ import java.net.UnknownHostException
 object YouTubeStreamUris {
     const val SCHEME = "podcaster"
     const val HOST = "youtube"
-    const val CACHE_KEY_PREFIX = "yt_audio_"
+    // The new extractor can select a different container or track for the same video.
+    // Never splice a cached byte range from the previous extractor into that stream.
+    const val CACHE_KEY_PREFIX = "yt_audio_v2_"
     private const val PREFIX = "$SCHEME://$HOST/"
 
     fun buildUriString(videoId: String): String = "$PREFIX$videoId"
@@ -59,15 +62,15 @@ class NonRetryableStreamException(
 ) : IOException(message, cause)
 
 interface StreamUrlResolver {
-    suspend fun resolveAudioUrl(videoId: String): String
+    suspend fun resolveStream(videoId: String): ResolvedStreams
     suspend fun invalidate(videoId: String)
 }
 
 class RepositoryStreamUrlResolver(
     private val repository: PodcasterRepository,
 ) : StreamUrlResolver {
-    override suspend fun resolveAudioUrl(videoId: String): String =
-        repository.resolveStreamsCachedById(videoId).audioUrl
+    override suspend fun resolveStream(videoId: String): ResolvedStreams =
+        repository.resolveStreamsCachedById(videoId)
 
     override suspend fun invalidate(videoId: String) {
         repository.invalidateStreamCache(videoId)
@@ -106,8 +109,9 @@ class YouTubeResolvingDataSource(
         activeVideoId = videoId
 
         val resolvedSpec = if (videoId != null) {
-            val audioUrl = resolveBlocking(videoId)
-            dataSpec.withUri(Uri.parse(audioUrl))
+            val stream = resolveBlocking(videoId)
+            dataSpec.withUri(Uri.parse(stream.audioUrl))
+                .withAdditionalHeaders(mapOf("User-Agent" to stream.userAgent))
         } else {
             dataSpec
         }
@@ -143,9 +147,9 @@ class YouTubeResolvingDataSource(
         upstream.close()
     }
 
-    private fun resolveBlocking(videoId: String): String {
+    private fun resolveBlocking(videoId: String): ResolvedStreams {
         return try {
-            runBlocking { resolver.resolveAudioUrl(videoId) }
+            runBlocking { resolver.resolveStream(videoId) }
         } catch (e: IOException) {
             throw e
         } catch (e: IllegalStateException) {
